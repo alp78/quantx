@@ -44,6 +44,7 @@ from quant.data.store import BarStore
 from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, run_portfolio
+from quant.research.runs import RunStore
 from quant.research.tax import SAFE_HARBOUR_TURNOVER, annual_turnover, assess_safe_harbour
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.strategies.targets import StopPolicy
@@ -147,6 +148,7 @@ def to_monthly(equity: pd.Series) -> pd.Series:
 
 def main() -> int:
     policy = StopPolicy.EVALUATED if "--evaluated" in sys.argv[1:] else StopPolicy.RESTING
+    save = "--save" in sys.argv[1:]
     years = [a for a in sys.argv[1:] if a.isdigit()]
     start = datetime(int(years[0]) if years else 1995, 1, 1, tzinfo=UTC)
 
@@ -184,10 +186,19 @@ def main() -> int:
             stop_policy=policy,
         )
 
-    return report(results["System 1"], results["System 4"])
+    return report(
+        results["System 1"], results["System 4"], save=save, policy=policy, start=start.year
+    )
 
 
-def report(one: PortfolioResult, four: PortfolioResult) -> int:
+def report(
+    one: PortfolioResult,
+    four: PortfolioResult,
+    *,
+    save: bool = False,
+    policy: StopPolicy = StopPolicy.RESTING,
+    start: int = 1995,
+) -> int:
     # Score only where both are live. The warmup region is flat for both and
     # would drag every correlation toward 1.0 on a shared run of zeros.
     live = slice(WARMUP, None)
@@ -235,8 +246,10 @@ def report(one: PortfolioResult, four: PortfolioResult) -> int:
     print(f"    {'volatility':<20}{rp_vol:>11.1%}")
     print(f"    {'MAR':<20}{(rp_cagr / abs(rp_dd) if rp_dd < 0 else 0.0):>11.2f}")
     print(f"  {'-' * 58}")
+    harbours = {}
     for label, result in (("System 1", one), ("System 4", four)):
         harbour = assess_safe_harbour(result.trades, result.equity)
+        harbours[label] = harbour
         print(f"  {label} safe harbour: {harbour}")
 
     print_turnover_table(one, four)
@@ -247,6 +260,38 @@ def report(one: PortfolioResult, four: PortfolioResult) -> int:
     print(f"  S4 position-days also in S1   {overlap(four, one):>10.1%}")
     print(f"  diversification ratio         {ratio:>10.3f}")
     print(f"{'=' * 62}")
+
+    if save:
+        RunStore(settings.state_dir / "runs").save(
+            "correlation",
+            f"System 1 vs System 4 — {policy.value}, from {start}",
+            {"stop_policy": policy.value, "start": start, "end": END.year},
+            {
+                "daily_correlation": daily,
+                "monthly_correlation": monthly,
+                "diversification_ratio": ratio,
+                "overlap_1_in_4": overlap(one, four),
+                "overlap_4_in_1": overlap(four, one),
+                "cagr_1": cagr(one.equity, EQUITY_PERIODS),
+                "cagr_4": cagr(four.equity, EQUITY_PERIODS),
+                "mar_1": mar[0],
+                "mar_4": mar[1],
+                "mar_5050": mar[2],
+                "volatility_1": vol_1,
+                "volatility_4": vol_4,
+                "weight_1": w1,
+                "weight_4": w4,
+                "blend_cagr": rp_cagr,
+                "blend_max_drawdown": rp_dd,
+                "blend_volatility": rp_vol,
+                "blend_mar": rp_cagr / abs(rp_dd) if rp_dd < 0 else 0.0,
+                "turnover_worst_1": harbours["System 1"].worst_turnover,
+                "turnover_worst_4": harbours["System 4"].worst_turnover,
+                "held_to_term_1": harbours["System 1"].held_to_term,
+                "held_to_term_4": harbours["System 4"].held_to_term,
+            },
+            equity=risk_parity,
+        )
 
     if monthly >= CLUSTER_THRESHOLD:
         print(

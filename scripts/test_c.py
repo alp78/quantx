@@ -3,6 +3,7 @@
     .quant/bin/python scripts/test_c.py             # both systems, 1995-2019
     .quant/bin/python scripts/test_c.py 1 2000      # System 1 only, from 2000
     .quant/bin/python scripts/test_c.py --evaluated # stops checked at the close
+    .quant/bin/python scripts/test_c.py --save      # also record it in the run store
 
 ``--evaluated`` re-runs the same systems without a resting stop, which is what a
 venue that will not hold one on a fractional position forces. The difference
@@ -70,6 +71,7 @@ from quant.data.store import BarStore
 from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown, max_drawdown_duration
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, PortfolioStrategy, run_portfolio
+from quant.research.runs import RunStore
 from quant.research.tax import assess_safe_harbour
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.strategies.targets import StopPolicy
@@ -237,8 +239,66 @@ def report(spec: Published, system: PortfolioStrategy, result: PortfolioResult) 
     return all(checks.values())
 
 
+def save_run(
+    store: RunStore,
+    spec: Published,
+    result: PortfolioResult,
+    *,
+    policy: StopPolicy,
+    start: datetime,
+    n_symbols: int,
+) -> None:
+    """Persist what this run measured, alongside the code that measured it.
+
+    The parameters recorded here are the ones that change the answer. Anything
+    left out silently merges two different experiments into one run id, so the
+    cost of omitting a real parameter is much higher than the cost of an
+    inert one.
+    """
+    rate, ratio = win_stats(result)
+    harbour = assess_safe_harbour(result.trades, result.equity)
+    store.save(
+        "backtest",
+        f"System {spec.key} — {policy.value}, from {start.year}",
+        {
+            "system": spec.key,
+            "stop_policy": policy.value,
+            "start": start.year,
+            "end": END.year,
+            "symbols": n_symbols,
+            "warmup": spec.warmup,
+            "initial_equity": INITIAL_EQUITY,
+            "commission_per_share": COMMISSION_PER_SHARE,
+            "min_commission": MIN_COMMISSION,
+            "slippage_rate": SLIPPAGE_RATE,
+        },
+        {
+            "cagr": cagr(result.equity, EQUITY_PERIODS),
+            "max_drawdown": max_drawdown(result.equity),
+            "max_drawdown_bars": max_drawdown_duration(result.equity),
+            "volatility": float(
+                result.equity.pct_change().dropna().std() * np.sqrt(EQUITY_PERIODS)
+            ),
+            "win_rate": rate,
+            "win_loss_ratio": ratio,
+            "avg_bars_held": result.avg_bars_held,
+            "avg_days_held": result.avg_days_held,
+            "n_trades": result.n_trades,
+            "total_costs": result.total_costs,
+            "final_equity": result.final_equity,
+            "turnover_worst": harbour.worst_turnover,
+            "turnover_median": harbour.median_turnover,
+            "held_to_term": harbour.held_to_term,
+            "median_hold_days": harbour.median_hold_days,
+        },
+        equity=result.equity,
+        trades=result.trades,
+    )
+
+
 def main() -> int:
     policy = StopPolicy.EVALUATED if "--evaluated" in sys.argv[1:] else StopPolicy.RESTING
+    save = "--save" in sys.argv[1:]
     wanted = [a for a in sys.argv[1:] if a in SYSTEMS]
     years = [a for a in sys.argv[1:] if a.isdigit() and a not in SYSTEMS]
     start = datetime(int(years[0]) if years else 1995, 1, 1, tzinfo=UTC)
@@ -267,6 +327,7 @@ def main() -> int:
         cagr(frame["close"] / frame["adj_factor"], EQUITY_PERIODS),
     )
 
+    runs = RunStore(settings.state_dir / "runs")
     ok = True
     for spec in specs:
         system = spec.build()
@@ -282,6 +343,8 @@ def main() -> int:
             stop_policy=policy,
         )
         ok &= report(spec, system, result)
+        if save:
+            save_run(runs, spec, result, policy=policy, start=start, n_symbols=panel.n_symbols)
 
     return 0 if ok else 2
 

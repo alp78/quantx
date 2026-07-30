@@ -41,6 +41,7 @@ from quant.research.metrics import EQUITY_PERIODS, cagr, sharpe
 from quant.research.panel import Panel
 from quant.research.permutation import PermutationResult, panel_permutation_test
 from quant.research.portfolio import run_portfolio
+from quant.research.runs import RunStore
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.strategies.targets import StopPolicy
 from quant.types import Symbol, Timeframe
@@ -84,6 +85,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--alpha", type=float, default=0.05, help="significance level for the exit code"
+    )
+    parser.add_argument(
+        "--save",
+        action="store_true",
+        help="record the result in the run store. A twenty-minute test that "
+        "exists only in a scrollback buffer has to be re-run to be re-read.",
     )
     return parser.parse_args()
 
@@ -144,7 +151,50 @@ def main() -> int:
         neutralise_drift=args.neutralise_drift,
     )
 
+    if args.save:
+        save_run(outcome, panel, args)
     return report(outcome, panel, args)
+
+
+def save_run(outcome: PermutationResult, panel: Panel, args: argparse.Namespace) -> None:
+    """Record the test alongside the code it was run against.
+
+    ``n_permutations`` is a parameter rather than a metric on purpose: a
+    40-permutation run and a 200-permutation run of the same system are
+    different experiments, because the second can report a p-value the first
+    cannot represent. Merging them under one id would let a coarse early result
+    overwrite a finer later one.
+    """
+    samples = np.asarray(outcome.samples, dtype=np.float64)
+    RunStore(settings.state_dir / "runs").save(
+        "permutation",
+        f"System {args.system} {args.statistic} — "
+        f"{'drift-neutral' if args.neutralise_drift else 'drift-preserving'}, {args.stop_policy}",
+        {
+            "system": args.system,
+            "statistic": args.statistic,
+            "neutralise_drift": bool(args.neutralise_drift),
+            "stop_policy": args.stop_policy,
+            "permutations": args.permutations,
+            "symbols_requested": args.symbols,
+            "seed": args.seed,
+            "start": args.start,
+            "end": END.year,
+        },
+        {
+            "observed": outcome.observed,
+            "p_value": outcome.p_value,
+            "percentile": outcome.percentile,
+            "n_better": outcome.n_better,
+            "n_permutations": outcome.n,
+            "symbols": panel.n_symbols,
+            "bars": panel.n_bars,
+            "null_median": float(np.median(samples)) if samples.size else 0.0,
+            "null_mean": float(samples.mean()) if samples.size else 0.0,
+            "null_p95": float(np.percentile(samples, 95)) if samples.size else 0.0,
+            "null_max": float(samples.max()) if samples.size else 0.0,
+        },
+    )
 
 
 def report(outcome: PermutationResult, panel: Panel, args: argparse.Namespace) -> int:
