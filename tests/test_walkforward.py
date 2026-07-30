@@ -63,12 +63,49 @@ def test_purge_opens_a_gap_before_the_test_window():
         assert f.test_start - f.train_end == 20
 
 
-def test_embargo_pushes_later_training_windows_forward():
-    plain = make_folds(1_000, train_size=300, test_size=100, embargo=0)
-    held = make_folds(1_000, train_size=300, test_size=100, embargo=50)
-    # The first fold has no predecessor, so only later ones move.
-    assert held[0].train_start == plain[0].train_start
-    assert any(h.train_start > p.train_start for h, p in zip(held[1:], plain[1:], strict=True))
+def test_embargo_does_not_touch_forward_folds():
+    """It is a no-op here, and that is the correct behaviour.
+
+    The embargo exists to stop a test label resolving into training data that
+    comes *after* it. A forward walk-forward's training window always ends
+    before its own test window, and every earlier test window is further back
+    still, so the zone can never intersect a training range. It starts mattering
+    under CPCV, where a training block genuinely can follow a test block.
+    """
+    plain = make_folds(1_000, train_size=300, test_size=100, purge=10, embargo=0)
+    held = make_folds(1_000, train_size=300, test_size=100, purge=10, embargo=50)
+    assert held == plain
+
+
+def test_embargo_does_not_silently_shrink_the_training_window():
+    """The regression. An earlier version cut 500 bars to 80 without a word.
+
+    It applied the embargo by pushing ``train_start`` past the previous test
+    window entirely, which both dropped folds and truncated the ones that
+    survived — so a caller asking for 500 training bars got 80, and half the
+    out-of-sample record simply vanished.
+    """
+    folds = make_folds(3_000, train_size=500, test_size=100, purge=10, embargo=10)
+
+    assert len(folds) == 24, "folds were dropped"
+    assert sum(f.n_test for f in folds) == 2_400, "out-of-sample coverage was lost"
+    assert {f.n_train for f in folds} == {500}, "training windows were truncated"
+
+
+def test_an_embargo_that_cannot_be_honoured_is_an_error():
+    """A hole in a contiguous range cannot be expressed, so it must not be faked.
+
+    A ``step`` larger than ``test_size`` leaves gaps between test windows, and
+    the next training window then reaches over a previous test window and into
+    the bars right behind it. There is no honest contiguous answer, so this
+    raises rather than quietly doing something else.
+    """
+    with pytest.raises(ValueError, match="embargo"):
+        make_folds(2_000, train_size=300, test_size=100, step=400, purge=0, embargo=100)
+
+    # The same geometry is fine without an embargo, so the error is about the
+    # embargo specifically and not about the step.
+    assert make_folds(2_000, train_size=300, test_size=100, step=400, purge=0, embargo=0)
 
 
 def test_anchored_windows_expand_from_zero():

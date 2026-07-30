@@ -16,10 +16,32 @@ Only step 4's curve is evidence. In-sample scores are diagnostics.
 
 **Purging and embargo.** ``purge`` drops bars immediately before the test window
 from training, so parameters are not fitted on data whose effects run straight
-into the test period. ``embargo`` drops bars immediately *after* a test window
-from later training windows. Purging is what does the work for bar-based
-strategies; embargo matters once labels span multiple bars, which is where
-López de Prado's version of this bites.
+into the test period. Purging is what does the work here.
+
+``embargo`` — the bars immediately *after* a test window — is a **no-op for
+strictly forward folds, and that is correct**, not an omission. It exists to
+stop a test label from resolving into training data that comes *after* it, which
+can only happen when a training block follows a test block. In a forward
+walk-forward every training window ends before its own test window and every
+earlier test window is further back still, so the embargo zone can never
+intersect a training range.
+
+It stops being a no-op under combinatorial purged cross-validation, where held-
+out blocks are interleaved with training blocks and a training block genuinely
+can sit after a test block. That needs a training set expressed as an index
+array rather than a contiguous range, because the exclusion is a *hole*. Until
+those folds exist, passing an embargo that would bite raises rather than
+quietly doing something else.
+
+.. warning::
+
+   An earlier implementation applied the embargo by pushing ``train_start``
+   past the previous test window entirely. On a 3,000-bar history with
+   ``train_size=500, test_size=100, purge=10, embargo=10`` that produced **12
+   folds instead of 24** — half the out-of-sample record silently missing —
+   and shrank every training window after the first from 500 bars to **80**.
+   Parameters were being chosen on 80 bars while the caller had asked for 500,
+   with no warning. Both failures are now errors or warnings.
 
 **Warm-up is not leakage.** A 200-day moving average on the first test bar needs
 200 prior bars, and using them is correct — that is genuinely past data the
@@ -115,20 +137,50 @@ def make_folds(
         train_end = test_start - purge
         train_start = 0 if anchored else max(0, train_end - train_size)
 
-        # Embargo: skip bars immediately after the previous fold's test window.
-        if folds and embargo:
-            train_start = max(train_start, folds[-1].test_end + embargo)
-
-        if train_end - train_start >= 1:
-            folds.append(
-                Fold(
-                    index=len(folds),
-                    train_start=train_start,
-                    train_end=train_end,
-                    test_start=test_start,
-                    test_end=test_start + test_size,
+        if embargo and folds:
+            # The embargo zone is the run of bars immediately *after* a previous
+            # test window. In a strictly forward walk-forward the training window
+            # always ends before the current test window, and every previous test
+            # window is further back still, so the zone cannot overlap training —
+            # see the module docstring for why this is a no-op here and where it
+            # stops being one.
+            zone_start = folds[-1].test_end
+            zone_end = zone_start + embargo
+            if train_start < zone_end and train_end > zone_start:
+                raise ValueError(
+                    f"fold {len(folds)}: the embargo after the previous test window "
+                    f"[{zone_start}:{zone_end}] falls inside the training window "
+                    f"[{train_start}:{train_end}]. A contiguous training range cannot "
+                    "express the hole this needs. Use CPCV folds instead of widening "
+                    "the window."
                 )
+
+        if train_end - train_start < 1:
+            raise ValueError(
+                f"fold {len(folds)}: training window [{train_start}:{train_end}] is empty "
+                f"with train_size={train_size}, purge={purge}, embargo={embargo}"
             )
+
+        if train_end - train_start < train_size and not anchored and train_start > 0:
+            # Silently training on less data than asked for is how a walk-forward
+            # comes to choose parameters on 80 bars while its caller believes it
+            # used 500.
+            logger.warning(
+                "fold {} trains on {} bars, not the {} requested",
+                len(folds),
+                train_end - train_start,
+                train_size,
+            )
+
+        folds.append(
+            Fold(
+                index=len(folds),
+                train_start=train_start,
+                train_end=train_end,
+                test_start=test_start,
+                test_end=test_start + test_size,
+            )
+        )
         test_start += stride
 
     return folds
