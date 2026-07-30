@@ -23,6 +23,7 @@ from loguru import logger
 from quant.config import settings
 from quant.data.bulk import download_universe, save_universe
 from quant.data.eodhd_provider import EODHDProvider
+from quant.data.instruments import is_common_stock
 from quant.data.store import BarStore
 from quant.types import Symbol, Timeframe
 
@@ -52,10 +53,16 @@ def main() -> int:
     delisted = _symbol_list(token, delisted=True)
 
     def keep(rows: list[dict[str, str]]) -> list[Symbol]:
+        # The Type filter is not sufficient on its own. EODHD labels warrants,
+        # SPAC units, rights and when-issued lines as "Common Stock", and 1,295
+        # of them reached the built universe before this second check existed.
+        # See quant.data.instruments for why the shape test is an allowlist.
         return [
             Symbol(f"{r['Code']}.US")
             for r in rows
-            if r.get("Type") == SECURITY_TYPE and r.get("Exchange") in EXCHANGES
+            if r.get("Type") == SECURITY_TYPE
+            and r.get("Exchange") in EXCHANGES
+            and is_common_stock(r["Code"])
         ]
 
     live, dead = keep(active), keep(delisted)

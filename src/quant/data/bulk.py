@@ -20,6 +20,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from quant.data.instruments import common_stock_only
 from quant.data.provider import DataProvider
 from quant.data.quality import check_result
 from quant.data.store import BarStore
@@ -69,9 +70,33 @@ def save_universe(path: Path, symbols: Sequence[Symbol], meta: dict[str, object]
     )
 
 
-def load_universe(path: Path) -> list[Symbol]:
+def load_universe(path: Path, *, common_stock: bool = True) -> list[Symbol]:
+    """The stored universe, warrants and units removed by default.
+
+    Filtered on the way *out* rather than only at build time, because the
+    universe on disk was built before the problem was known and rebuilding it
+    needs a live EODHD subscription. Every consumer gets the corrected list
+    without a re-download.
+
+    Pass ``common_stock=False`` to see what was stored, which is what
+    ``tests`` and any audit of the filter itself should do.
+    """
     payload = json.loads(path.read_text())
-    return [Symbol(s) for s in payload["symbols"]]
+    symbols = [Symbol(s) for s in payload["symbols"]]
+    if not common_stock:
+        return symbols
+
+    kept = common_stock_only(symbols)
+    dropped = len(symbols) - len(kept)
+    if dropped:
+        # Logged every load, not once at build time: a silent filter is how a
+        # universe quietly becomes something other than what the docs claim.
+        logger.info(
+            "universe: {:,} symbols, {:,} non-common-stock dropped (warrants, units, rights)",
+            len(kept),
+            dropped,
+        )
+    return kept
 
 
 def _plan(
