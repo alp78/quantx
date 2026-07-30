@@ -36,7 +36,7 @@ from loguru import logger
 from quant.config import settings
 from quant.data.bulk import load_universe
 from quant.data.store import BarStore
-from quant.execution.alpaca import AlpacaBroker
+from quant.execution.alpaca import MAX_FRACTIONAL_DECIMALS, AlpacaBroker
 from quant.execution.broker import Broker
 from quant.execution.cycle import TradingCycle, target_to_orders
 from quant.execution.journal import OrderJournal
@@ -53,6 +53,7 @@ from quant.types import Symbol, Timeframe
 
 __all__ = [
     "FRACTIONAL_LOT",
+    "FRACTIONAL_LOT_DECIMAL",
     "MAX_BAR_AGE",
     "STRATEGIES",
     "TRADED_SYSTEM",
@@ -60,6 +61,7 @@ __all__ = [
     "load_targets",
     "main",
     "plan_targets",
+    "venue_lot_size",
 ]
 
 STRATEGIES: dict[str, type[LongTrendHighMomentum] | type[LongTrendLowVolatility]] = {
@@ -97,6 +99,26 @@ MAX_BAR_AGE = timedelta(days=4)
 #: silently, every night. Measured: at $200 with whole shares, no entry; with
 #: this, 0.222 units of a $90 stock.
 FRACTIONAL_LOT = 1e-9
+
+#: The same increment as a ``Decimal``, for the execution layer.
+#:
+#: It has to be the same number in both places. Sizing planned 0.222 units and
+#: ``target_to_orders`` then floored it to a whole share, so ten planned entries
+#: became zero orders — the identical failure as whole-share sizing, one layer
+#: down, and just as silent. Deriving both from ``MAX_FRACTIONAL_DECIMALS``
+#: means the venue's precision is stated once.
+FRACTIONAL_LOT_DECIMAL = Decimal(1).scaleb(-MAX_FRACTIONAL_DECIMALS)
+
+
+def venue_lot_size(venue: str) -> Decimal:
+    """Smallest increment the venue will accept.
+
+    Whole shares for anything that cannot do better. Getting this wrong in the
+    conservative direction costs trades rather than risking oversized ones,
+    which is the right way round — but at $200 it costs *every* trade.
+    """
+    return FRACTIONAL_LOT_DECIMAL if venue == "alpaca" else Decimal(1)
+
 
 WARMUP = 250
 BENCHMARK = Symbol("SPY.US")
@@ -180,6 +202,7 @@ def plan_targets(
     broker: Broker,
     *,
     stop_policy: StopPolicy,
+    lot_size: float = FRACTIONAL_LOT,
 ) -> tuple[dict[Symbol, Decimal], dict[Symbol, PositionState]]:
     """Run the system over the latest bar and return targets plus new state."""
     strategy.prepare(panel, benchmark)
@@ -200,7 +223,7 @@ def plan_targets(
 
     planner = SystemPlanner(
         strategy=strategy,
-        rules=rules_for(strategy, lot_size=FRACTIONAL_LOT),
+        rules=rules_for(strategy, lot_size=lot_size),
         stop_policy=stop_policy,
         lot_size_for=_lot_sizer(broker),
     )
@@ -303,7 +326,14 @@ def main(argv: list[str] | None = None) -> int:
     broker = build_broker(args.venue, args.state_dir)
     journal = OrderJournal(args.state_dir / "orders.sqlite")
     switch = KillSwitch.from_max_drawdown(settings.kill_switch_max_drawdown_pct / 100.0)
-    cycle = TradingCycle(journal=journal, broker=broker, kill_switch=switch, system=args.system)
+    lot = venue_lot_size(args.venue)
+    cycle = TradingCycle(
+        journal=journal,
+        broker=broker,
+        kill_switch=switch,
+        system=args.system,
+        lot_size=lot,
+    )
 
     targets = load_targets(args.targets)
     planned_state: dict[Symbol, PositionState] | None = None
@@ -322,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
             journal,
             broker,
             stop_policy=StopPolicy(args.stop_policy),
+            lot_size=float(lot),
         )
 
     if args.dry_run:
@@ -329,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         # for "what would it do tonight", and safe because nothing is written.
         report = reconcile(journal, broker)
         held = {s: p.quantity for s, p in broker.get_positions().items()}
-        planned = target_to_orders(targets, held)
+        planned = target_to_orders(targets, held, lot_size=lot)
         for symbol, side, quantity in planned:
             logger.info("would {} {} {}", side.value, quantity, symbol)
         logger.info("dry run: {} order(s), reconciliation {}", len(planned), report)

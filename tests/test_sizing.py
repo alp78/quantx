@@ -9,10 +9,13 @@ with no error and no log line, every night.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
+from quant.execution.cycle import target_to_orders
 from quant.execution.plan import rules_for
-from quant.run_cycle import FRACTIONAL_LOT
+from quant.run_cycle import FRACTIONAL_LOT, FRACTIONAL_LOT_DECIMAL, venue_lot_size
 from quant.strategies.bensdorp import LongTrendLowVolatility
 from quant.strategies.targets import Quote, plan_entries
 from quant.types import Symbol
@@ -121,6 +124,32 @@ def test_a_whole_share_symbol_is_taken_when_it_fits():
 
 
 # -- invariants that must survive the change ---------------------------------
+
+
+def test_the_execution_layer_keeps_the_fractions_sizing_planned():
+    """The second half of the same bug, and it was just as silent.
+
+    Sizing planned ten entries of ~0.22 units each and ``target_to_orders``
+    floored every one to a whole share, so the cycle reported "0 order(s)" with
+    no error. Both layers have to agree on the venue's increment.
+    """
+    targets = {A: Decimal("0.222222222"), B: Decimal("0.4")}
+
+    assert target_to_orders(targets, {}, lot_size=Decimal(1)) == []
+
+    orders = target_to_orders(targets, {}, lot_size=venue_lot_size("alpaca"))
+    assert [(s, side.value) for s, side, _ in orders] == [(A, "buy"), (B, "buy")]
+    assert orders[0][2] == Decimal("0.222222222")
+
+
+def test_the_paper_venue_stays_on_whole_shares():
+    assert venue_lot_size("paper") == Decimal(1)
+    assert venue_lot_size("alpaca") == Decimal("0.000000001")
+
+
+def test_planning_and_execution_use_the_same_increment():
+    """Stated once, or the two layers drift apart again."""
+    assert float(FRACTIONAL_LOT_DECIMAL) == FRACTIONAL_LOT
 
 
 def test_sizing_still_rounds_down_never_up():
