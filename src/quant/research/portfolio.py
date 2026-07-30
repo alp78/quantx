@@ -187,6 +187,12 @@ class _Market:
     column: dict[Symbol, int]
     last_bar: np.ndarray
     """Index of each symbol's final finite close — where it genuinely stops."""
+    factor: np.ndarray
+    """Adjustment factor; ``units * factor`` is the real share count."""
+
+    def shares(self, i: int, col: int, units: float) -> float:
+        f = self.factor[i, col]
+        return units * float(f) if np.isfinite(f) and f > 0 else units
 
     @classmethod
     def of(cls, panel: Panel) -> _Market:
@@ -205,6 +211,11 @@ class _Market:
             close=close,
             column={Symbol(s): k for k, s in enumerate(panel.close.columns)},
             last_bar=last_bar,
+            factor=(
+                np.ones_like(close)
+                if panel.adj_factor is None
+                else panel.adj_factor.to_numpy(dtype=np.float64)
+            ),
         )
 
     def last_price(self, i: int, symbol: Symbol) -> float:
@@ -223,16 +234,25 @@ class _Market:
 
 
 def _costs_for(
-    units: float,
-    price: float,
+    value: float,
+    shares: float,
     *,
     commission_rate: float,
     commission_per_share: float,
     min_commission: float,
 ) -> float:
+    """``shares`` is the real share count, which is not the position's units.
+
+    The engine works in adjusted prices, so its unit count is inflated by the
+    split factor: a $10,000 position in AAPL in 2000 is 11,900 adjusted units
+    but 357 real shares. Charging $0.005 per adjusted unit bills $59.50 for a
+    trade that cost $1.79 — an error that grows with exactly the split history a
+    momentum system selects for. Percentage commission is unaffected, since the
+    position's *value* is the same either way.
+    """
     if commission_rate > 0:
-        return abs(units) * price * commission_rate
-    return max(min_commission, abs(units) * commission_per_share)
+        return abs(value) * commission_rate
+    return max(min_commission, abs(shares) * commission_per_share)
 
 
 def run_portfolio(
@@ -382,7 +402,7 @@ def _try_enter(
         return None
 
     fill = float(price) * (1.0 + slippage_rate)
-    commission = _costs_for(units, fill, **fees)
+    commission = _costs_for(units * fill, market.shares(i, market.column[symbol], units), **fees)
     cost = commission + units * float(price) * slippage_rate
     spend = units * fill + commission
     if cash < spend:
@@ -435,7 +455,9 @@ def _try_exit(
         exit_price = min(float(open_), position.stop) if valid_open else position.stop
         reason = "stop"
 
-    commission = _costs_for(position.units, exit_price, **fees)
+    commission = _costs_for(
+        position.units * exit_price, market.shares(i, col, position.units), **fees
+    )
     cost = commission + position.units * exit_price * slippage_rate
     proceeds = position.units * exit_price * (1.0 - slippage_rate) - commission
 

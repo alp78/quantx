@@ -182,7 +182,7 @@ def test_frame_matches_the_canonical_schema():
     )
     bars = _provider(rows).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL).bars
 
-    assert list(bars.columns) == ["open", "high", "low", "close", "volume"]
+    assert list(bars.columns) == ["open", "high", "low", "close", "volume", "adj_factor"]
     assert bars.index.name == "timestamp"
     assert str(pd.DatetimeIndex(bars.index).tz) == "UTC"
     assert bars.index.is_monotonic_increasing, "rows must be sorted, API order is not"
@@ -214,7 +214,7 @@ def test_result_passes_the_quality_suite():
 def test_empty_response_gives_an_empty_frame():
     result = _provider([]).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL)
     assert result.is_empty
-    assert list(result.bars.columns) == ["open", "high", "low", "close", "volume"]
+    assert list(result.bars.columns) == ["open", "high", "low", "close", "volume", "adj_factor"]
 
 
 # -- errors -----------------------------------------------------------------

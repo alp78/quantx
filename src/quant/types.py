@@ -40,6 +40,16 @@ ClientOrderId = NewType("ClientOrderId", str)
 #: Canonical column order for every OHLCV frame in the system.
 OHLCV_COLUMNS: Final[tuple[str, ...]] = ("open", "high", "low", "close", "volume")
 
+#: Ratio of the adjusted close to the price actually traded that day, so that
+#: ``close / adj_factor`` recovers the raw price and ``volume * adj_factor`` the
+#: raw volume. 1.0 for venues that do not adjust, such as crypto.
+#:
+#: Nominal thresholds must be applied to the raw price, never the adjusted one.
+#: Bensdorp's $5 minimum is about the price on the screen that day; measured
+#: against adjusted prices it excludes AAPL until October 2007, because the
+#: stocks that split most are exactly the ones a momentum system wants.
+ADJ_FACTOR: Final[str] = "adj_factor"
+
 #: Name of the index on every OHLCV frame.
 TIMESTAMP_INDEX: Final[str] = "timestamp"
 

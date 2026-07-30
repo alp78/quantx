@@ -14,7 +14,8 @@ import pandas as pd
 import pytest
 
 from quant.data import BarStore
-from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Timeframe
+from quant.data.store import STORED_COLUMNS
+from quant.types import TIMESTAMP_INDEX, Timeframe
 from tests.conftest import PROVIDER, SYMBOL, make_bars
 
 TF = Timeframe.D1
@@ -25,7 +26,7 @@ def test_round_trip_preserves_data(store, bars):
     out = store.read(PROVIDER, SYMBOL, TF)
 
     assert len(out) == len(bars)
-    assert list(out.columns) == list(OHLCV_COLUMNS)
+    assert list(out.columns) == list(STORED_COLUMNS)
     assert out.index.name == TIMESTAMP_INDEX
     assert str(out.index.tz) == "UTC"
     pd.testing.assert_frame_equal(out, store.normalise(bars), check_freq=False)
@@ -97,7 +98,7 @@ def test_upsert_newer_value_wins(store, bars):
 def test_read_missing_returns_empty_frame(store):
     out = store.read(PROVIDER, SYMBOL, TF)
     assert out.empty
-    assert list(out.columns) == list(OHLCV_COLUMNS)
+    assert list(out.columns) == list(STORED_COLUMNS)
     assert str(out.index.tz) == "UTC"
 
 

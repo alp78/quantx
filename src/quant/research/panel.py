@@ -29,7 +29,7 @@ import pandas as pd
 from loguru import logger
 
 from quant.data.quality import bad_price_mask, recycled_ticker_mask
-from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol
+from quant.types import ADJ_FACTOR, OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol
 
 __all__ = ["MIN_PARTICIPATION", "Panel"]
 
@@ -76,9 +76,14 @@ class Panel:
     low: pd.DataFrame
     close: pd.DataFrame
     volume: pd.DataFrame
+    adj_factor: pd.DataFrame | None = None
+    """``close / adj_factor`` is the price that actually traded. See
+    :data:`quant.types.ADJ_FACTOR`. ``None`` means unadjusted data."""
 
     def __post_init__(self) -> None:
         frames = [self.open, self.high, self.low, self.close, self.volume]
+        if self.adj_factor is not None:
+            frames.append(self.adj_factor)
         reference = frames[0]
         for frame in frames[1:]:
             if not frame.index.equals(reference.index):
@@ -117,12 +122,23 @@ class Panel:
             raise ValueError("no symbols supplied")
 
         symbols = sorted(bars)
+        wanted = list(OHLCV_COLUMNS)
+        # If *any* symbol carries the factor, keep it and default the rest to
+        # 1.0. Requiring all of them would let one unadjusted frame silently
+        # drop the factor for the whole panel, turning every nominal-price
+        # filter back into the adjusted-price bug it exists to prevent.
+        if any(ADJ_FACTOR in bars[s].columns for s in symbols):
+            wanted.append(ADJ_FACTOR)
+
         fields: dict[str, pd.DataFrame] = {}
-        for field in OHLCV_COLUMNS:
+        for field in wanted:
             columns = {}
             for symbol in symbols:
                 frame = bars[symbol]
                 if field not in frame.columns:
+                    if field == ADJ_FACTOR:
+                        columns[symbol] = pd.Series(1.0, index=frame.index)
+                        continue
                     raise ValueError(f"{symbol}: missing column {field!r}")
                 columns[symbol] = frame[field]
             merged = pd.DataFrame(columns)
@@ -145,14 +161,14 @@ class Panel:
                     int(bad.to_numpy().sum()),
                     int((bad.to_numpy().sum(axis=0) > 0).sum()),
                 )
-                for field in OHLCV_COLUMNS:
+                for field in wanted:
                     fields[field] = fields[field].mask(bad)
 
         index = fields["close"].index
         if min_participation > 0:
             index = index[_is_session(fields["close"], min_participation)]
 
-        for field in OHLCV_COLUMNS:
+        for field in wanted:
             fields[field] = fields[field].reindex(index)
 
         return cls(**fields)
@@ -190,8 +206,26 @@ class Panel:
 
     @property
     def dollar_volume(self) -> pd.DataFrame:
-        """Close times volume. Bensdorp's liquidity filters are built on this."""
+        """Close times volume. Bensdorp's liquidity filters are built on this.
+
+        Unaffected by adjustment: the provider divides volume by the same factor
+        it multiplies price by, so this equals the raw dollars traded.
+        """
         return self.close * self.volume
+
+    @property
+    def raw_close(self) -> pd.DataFrame:
+        """The price that actually printed, before split and dividend adjustment.
+
+        **Any threshold denominated in dollars belongs here, not on ``close``.**
+        A $5 minimum tested against adjusted prices excludes AAPL until October
+        2007 — 45% of a 2000-2019 backtest — because the stocks that split most
+        are exactly the ones a momentum system is trying to hold. Returns,
+        ranking and stops all belong on the adjusted ``close``.
+        """
+        if self.adj_factor is None:
+            return self.close
+        return self.close / self.adj_factor
 
     @property
     def tradable(self) -> pd.DataFrame:
@@ -211,13 +245,16 @@ class Panel:
             low=self.low[keep],
             close=self.close[keep],
             volume=self.volume[keep],
+            adj_factor=None if self.adj_factor is None else self.adj_factor[keep],
         )
 
     def slice(self, start: int, stop: int) -> Panel:
+        factor = self.adj_factor
         return Panel(
             open=self.open.iloc[start:stop],
             high=self.high.iloc[start:stop],
             low=self.low.iloc[start:stop],
             close=self.close.iloc[start:stop],
             volume=self.volume.iloc[start:stop],
+            adj_factor=None if factor is None else factor.iloc[start:stop],
         )

@@ -154,7 +154,9 @@ class LongTrendHighMomentum(_TrendSystemBase):
 
         self._eligible = (
             (liquidity > self.min_dollar_volume)
-            & (panel.close >= self.min_price)
+            # The $5 floor is about the price on the screen that day. Tested
+            # against adjusted prices it excludes AAPL until October 2007.
+            & (panel.raw_close >= self.min_price)
             & setup
             & panel.tradable
         ).mul(regime, axis=0)

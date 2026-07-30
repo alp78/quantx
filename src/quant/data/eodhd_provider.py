@@ -43,7 +43,7 @@ import pandas as pd
 from loguru import logger
 
 from quant.data.provider import FetchResult
-from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
+from quant.types import ADJ_FACTOR, OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
 
 __all__ = ["DEMO_SYMBOLS", "EODHDProvider"]
 
@@ -202,12 +202,14 @@ class EODHDProvider:
     def _to_frame(self, rows: list[dict[str, Any]]) -> pd.DataFrame:
         if not rows:
             idx = pd.DatetimeIndex([], tz="UTC", name=TIMESTAMP_INDEX)
-            return pd.DataFrame({c: pd.Series(dtype="float64") for c in OHLCV_COLUMNS}, index=idx)
+            columns = (*OHLCV_COLUMNS, ADJ_FACTOR)
+            return pd.DataFrame({c: pd.Series(dtype="float64") for c in columns}, index=idx)
 
         raw = pd.DataFrame(rows)
         idx = pd.DatetimeIndex(pd.to_datetime(raw["date"], utc=True), name=TIMESTAMP_INDEX)
 
         values = {c: raw[c].to_numpy(dtype="float64") for c in OHLCV_COLUMNS}
+        values[ADJ_FACTOR] = np.ones(len(raw), dtype="float64")
 
         if self._adjust and "adjusted_close" in raw.columns:
             adjusted = raw["adjusted_close"].to_numpy(dtype="float64")
@@ -223,6 +225,10 @@ class EODHDProvider:
             values["close"] = adjusted
             # Preserves close * volume exactly. See the module docstring.
             values["volume"] = values["volume"] / factor
+            # Kept so the raw price is recoverable. Filters written against
+            # nominal prices — a $5 minimum, a per-share commission — are about
+            # the security as it traded, not as it is adjusted.
+            values[ADJ_FACTOR] = factor
 
         return pd.DataFrame(values, index=idx).sort_index()
 

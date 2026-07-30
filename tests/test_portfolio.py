@@ -502,6 +502,62 @@ def test_bars_held_counts_bars_not_calendar_days():
         )
 
 
+def test_buy_and_hold_accounting_is_exact():
+    """End-to-end arithmetic against a hand-computable answer.
+
+    One symbol rising a fixed 0.1% a bar, one slot, no costs, a stop far enough
+    below that it never trips. Final equity must be exactly the leftover cash
+    plus the position marked at the last close. Nothing here is approximate, so
+    any drift in sizing, fills, marking or the cash ledger shows up immediately.
+    """
+    n = 300
+    prices = 100.0 * (1.001 ** np.arange(n, dtype=np.float64))
+    index = pd.date_range("2020-01-01", periods=n, freq="D", tz="UTC", name="timestamp")
+    frame = pd.DataFrame(
+        {
+            "open": prices,
+            "high": prices * 1.001,
+            "low": prices * 0.999,
+            "close": prices,
+            "volume": np.full(n, 1e6),
+        },
+        index=index,
+    )
+    panel = Panel.from_bars({Symbol("ONE"): frame}, min_participation=0.0)
+
+    @dataclass(slots=True)
+    class FullyInvested(MomentumRanker):
+        max_positions: int = 1
+        risk_fraction: float = 1.0
+        max_position_fraction: float = 1.0
+        _trailing: float = 0.0
+
+        def ranked_candidates(self, i: int) -> list[Symbol]:
+            return [Symbol("ONE")]
+
+        def initial_stop(self, symbol: Symbol, i: int, fill_price: float) -> float:
+            return fill_price * 0.5  # never reached by a monotonically rising series
+
+    warmup = 100
+    result = run_portfolio(
+        panel,
+        FullyInvested(),
+        initial_equity=100_000.0,
+        commission_rate=0.0,
+        commission_per_share=0.0,
+        min_commission=0.0,
+        slippage_rate=0.0,
+        warmup=warmup,
+    )
+
+    entry_price = prices[warmup + 1]  # decided at the close of `warmup`, filled next open
+    units = float(np.floor(100_000.0 / entry_price))
+    expected = (100_000.0 - units * entry_price) + units * prices[-1]
+
+    assert result.n_trades == 0, "a rising series should never stop out"
+    assert result.final_equity == pytest.approx(expected, rel=1e-12)
+
+
 def test_rejects_a_panel_shorter_than_warmup():
     with pytest.raises(ValueError, match="needs more than warmup"):
         run_portfolio(make_panel(5, 50), MomentumRanker(), warmup=200)
@@ -524,6 +580,109 @@ def test_atr_is_positive_once_defined():
     finite = atr[np.isfinite(atr)]
     assert len(finite) > 0
     assert (finite > 0).all()
+
+
+def _split_adjusted_bars(n: int = 400, seed: int = 3, factor: float = 0.03) -> pd.DataFrame:
+    """Bars as the store holds them for a stock with a large split history.
+
+    ``close`` is adjusted and small; ``close / adj_factor`` is the price that
+    printed. AAPL in 2000 is the real case: $0.84 adjusted against $28 traded.
+    """
+    frame = random_walk_bars(n, seed=seed)
+    for column in ("open", "high", "low", "close"):
+        frame[column] *= factor
+    frame["volume"] /= factor
+    frame["adj_factor"] = factor
+    return frame
+
+
+def test_raw_close_recovers_the_traded_price():
+    panel = Panel.from_bars({Symbol("SPLIT"): _split_adjusted_bars()}, min_participation=0.0)
+    assert panel.adj_factor is not None
+    ratio = panel.raw_close["SPLIT"] / panel.close["SPLIT"]
+    assert np.allclose(ratio.dropna(), 1.0 / 0.03)
+
+
+def test_dollar_volume_survives_adjustment():
+    """close * volume must equal the raw dollars traded, whatever the factor."""
+    panel = Panel.from_bars({Symbol("SPLIT"): _split_adjusted_bars()}, min_participation=0.0)
+    raw = panel.raw_close * (panel.volume * panel.adj_factor)
+    pd.testing.assert_frame_equal(panel.dollar_volume, raw)
+
+
+def test_price_filter_uses_the_traded_price_not_the_adjusted_one():
+    """The bug that cost Test C 45% of its window.
+
+    A $5 floor measured against adjusted prices excludes AAPL until October
+    2007 — and the stocks that split most are exactly the ones a momentum
+    system wants to hold.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k) for k in range(12)}
+    bars[Symbol("SPLIT")] = _split_adjusted_bars()
+    panel = Panel.from_bars(bars, min_participation=0.0)
+
+    system = LongTrendHighMomentum(min_dollar_volume=0.0, min_price=5.0)
+    system.prepare(panel, None)
+    assert system._eligible is not None
+    eligible = system._eligible["SPLIT"]
+
+    adjusted_would_pass = (panel.close["SPLIT"] >= 5.0).sum()
+    assert adjusted_would_pass == 0, "fixture is not split-adjusted enough to test this"
+    assert eligible.sum() > 0, "the traded price is above $5 but the filter rejected it"
+
+
+def test_per_share_commission_is_charged_on_real_shares():
+    """A $10,000 AAPL position in 2000 is 11,900 adjusted units but 357 shares.
+
+    Billing $0.005 per adjusted unit charges $59.50 for a $1.79 trade, and the
+    error scales with exactly the split history a momentum system selects for.
+    """
+    bars = {Symbol(f"S{k:02d}"): _split_adjusted_bars(seed=k) for k in range(12)}
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    unaware = Panel(
+        open=panel.open,
+        high=panel.high,
+        low=panel.low,
+        close=panel.close,
+        volume=panel.volume,
+    )  # same prices, no factor -> units are billed as if they were shares
+
+    # No commission floor, so the ratio reflects the per-share rate alone.
+    fees = {"commission_per_share": 0.005, "min_commission": 0.0, "slippage_rate": 0.0}
+    real = run_portfolio(panel, MomentumRanker(), warmup=100, **fees)
+    inflated = run_portfolio(unaware, MomentumRanker(), warmup=100, **fees)
+
+    assert real.total_costs < inflated.total_costs
+    # A band, not a point: charging different costs changes what the portfolio
+    # can afford and so which positions it takes, exactly as in
+    # test_costs_make_the_noise_case_lose_on_average.
+    assert inflated.total_costs / real.total_costs == pytest.approx(1 / 0.03, rel=0.15), (
+        f"expected a 1/0.03 overcharge, got "
+        f"{inflated.total_costs / real.total_costs:.1f}x"
+    )
+
+
+def test_regime_filter_blocks_entries_when_the_index_is_below_its_average():
+    """A falling benchmark must gate the system off entirely.
+
+    The filter is applied with a boolean `.mul(..., axis=0)`, which is the kind
+    of construct that silently yields ints or object dtype and stops gating.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(500, seed=k, drift=0.0004) for k in range(12)}
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    falling = pd.Series(
+        100.0 * 0.999 ** np.arange(panel.n_bars), index=panel.index, name="close"
+    )
+
+    system = LongTrendHighMomentum(min_dollar_volume=0.0, min_price=0.0)
+    system.prepare(panel, falling)
+    assert system._eligible is not None
+    assert system._eligible.dtypes.unique().tolist() == [bool], "regime mul lost boolean dtype"
+    assert not system._eligible.to_numpy().any(), "entries allowed with the index below its SMA"
+
+    result = run_portfolio(panel, system, benchmark=falling, warmup=250)
+    assert result.n_trades == 0
+    assert result.final_equity == pytest.approx(result.initial_equity)
 
 
 def test_system_1_has_the_published_parameters():

@@ -17,14 +17,15 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 from pathlib import Path
+from typing import Final
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
+from quant.types import ADJ_FACTOR, OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
 
-__all__ = ["SCHEMA", "BarStore"]
+__all__ = ["SCHEMA", "STORED_COLUMNS", "BarStore"]
 
 #: Fixed physical schema. Pinning this is what makes writes reproducible —
 #: letting pyarrow infer types would let dtype drift change the bytes on disk.
@@ -36,8 +37,13 @@ SCHEMA = pa.schema(
         pa.field("low", pa.float64(), nullable=False),
         pa.field("close", pa.float64(), nullable=False),
         pa.field("volume", pa.float64(), nullable=False),
+        pa.field(ADJ_FACTOR, pa.float64(), nullable=False),
     ]
 )
+
+#: Columns written to disk. ``adj_factor`` defaults to 1.0 for providers that do
+#: not adjust, so a venue like a crypto exchange needs no changes.
+STORED_COLUMNS: Final[tuple[str, ...]] = (*OHLCV_COLUMNS, ADJ_FACTOR)
 
 _ROW_GROUP_SIZE = 100_000
 _COMPRESSION = "zstd"
@@ -91,8 +97,12 @@ class BarStore:
         idx = idx.floor("ms").as_unit("ms")  # pyright: ignore[reportAttributeAccessIssue]
         idx.name = TIMESTAMP_INDEX
 
+        # An unadjusted venue supplies no factor; 1.0 makes raw == adjusted.
+        if ADJ_FACTOR not in source.columns:
+            source[ADJ_FACTOR] = 1.0
+
         out = pd.DataFrame(
-            {c: source[c].to_numpy(dtype="float64") for c in OHLCV_COLUMNS}, index=idx
+            {c: source[c].to_numpy(dtype="float64") for c in STORED_COLUMNS}, index=idx
         )
 
         # Last write wins on a duplicate timestamp: a re-fetch corrects a bar
@@ -162,7 +172,7 @@ class BarStore:
     @staticmethod
     def _empty() -> pd.DataFrame:
         idx = pd.DatetimeIndex([], tz="UTC", name=TIMESTAMP_INDEX)
-        return pd.DataFrame({c: pd.Series(dtype="float64") for c in OHLCV_COLUMNS}, index=idx)
+        return pd.DataFrame({c: pd.Series(dtype="float64") for c in STORED_COLUMNS}, index=idx)
 
     def checksum(self, provider: str, symbol: Symbol, timeframe: Timeframe) -> str | None:
         """SHA-256 of the stored file. Used to prove writes are idempotent."""
