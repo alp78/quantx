@@ -242,13 +242,52 @@ def test_demo_token_rejects_unavailable_symbols():
         provider.fetch_ohlcv(Symbol("MSFT.US"), Timeframe.D1, SINCE, UNTIL)
 
 
-def test_rate_limit_message_points_at_the_demo_token():
+def test_persistent_rate_limit_raises_after_retrying():
+    """A 429 is retried with backoff, then surfaced with actionable advice."""
+    calls = {"n": 0}
+
     def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
         return httpx.Response(429)
 
-    provider = EODHDProvider("k", client=httpx.Client(transport=httpx.MockTransport(handler)))
-    with pytest.raises(RuntimeError, match="demo"):
+    provider = EODHDProvider(
+        "k",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        retry_base_delay=0.0,
+        max_retries=3,
+    )
+    with pytest.raises(RuntimeError, match="rate limit still hit"):
         provider.fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL)
+    assert calls["n"] == 3, "did not retry the expected number of times"
+
+
+def test_transient_rate_limit_recovers():
+    """The case that matters: one 429, then success. Must not lose the symbol."""
+    calls = {"n": 0}
+    rows = [
+        {
+            "date": "2024-01-02",
+            "open": 1.0,
+            "high": 2.0,
+            "low": 0.5,
+            "close": 1.0,
+            "adjusted_close": 1.0,
+            "volume": 10.0,
+        }
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(429) if calls["n"] == 1 else httpx.Response(200, json=rows)
+
+    provider = EODHDProvider(
+        "k",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        retry_base_delay=0.0,
+    )
+    result = provider.fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL)
+    assert len(result.bars) == 1
+    assert calls["n"] == 2
 
 
 def test_bad_token_message_points_at_dotenv():

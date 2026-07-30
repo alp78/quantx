@@ -24,6 +24,7 @@ dollar volume traded. Compute dollar-volume filters from ``adjust=False`` bars.
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
@@ -38,6 +39,10 @@ from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
 __all__ = ["DEMO_SYMBOLS", "EODHDProvider"]
 
 _BASE_URL = "https://eodhd.com/api"
+
+#: Backoff for the per-minute rate cap.
+_MAX_RETRIES = 6
+_RETRY_BASE_DELAY = 2.0
 
 #: Timeframes the /eod endpoint serves. Intraday is a different endpoint with
 #: much shallower history and is not what this project trades.
@@ -65,12 +70,16 @@ class EODHDProvider:
         adjust: bool = True,
         timeout: float = 30.0,
         client: httpx.Client | None = None,
+        retry_base_delay: float = _RETRY_BASE_DELAY,
+        max_retries: int = _MAX_RETRIES,
     ) -> None:
         if not api_token:
             raise ValueError("api_token must not be empty")
         self._token = api_token
         self._adjust = adjust
         self._client = client or httpx.Client(timeout=timeout)
+        self._retry_base_delay = retry_base_delay
+        self._max_retries = max_retries
 
         if api_token == "demo":
             logger.info("EODHD demo token: only {} resolve", sorted(DEMO_SYMBOLS))
@@ -86,19 +95,39 @@ class EODHDProvider:
     # -- http ---------------------------------------------------------------
 
     def _get(self, path: str, params: dict[str, str]) -> Any:
-        response = self._client.get(
-            f"{_BASE_URL}/{path}",
-            params={**params, "api_token": self._token, "fmt": "json"},
-        )
-        if response.status_code == httpx.codes.UNAUTHORIZED:
-            raise PermissionError("EODHD rejected the API token. Check EODHD_API_KEY in .env.")
-        if response.status_code == httpx.codes.TOO_MANY_REQUESTS:
-            raise RuntimeError(
-                "EODHD daily API call limit reached. The free tier allows 20/day; "
-                "develop against api_token='demo' instead, which is unlimited."
-            )
-        response.raise_for_status()
-        return response.json()
+        """GET with backoff on 429.
+
+        A 429 is usually the *per-minute* rate cap rather than the daily call
+        budget — concurrent workers burst past it easily while the daily total
+        is barely touched. Retrying after a pause is the correct response;
+        aborting the symbol is not, and costs an hour of re-download.
+        """
+        query = {**params, "api_token": self._token, "fmt": "json"}
+        delay = self._retry_base_delay
+
+        for attempt in range(self._max_retries):
+            response = self._client.get(f"{_BASE_URL}/{path}", params=query)
+
+            if response.status_code == httpx.codes.UNAUTHORIZED:
+                raise PermissionError("EODHD rejected the API token. Check EODHD_API_KEY in .env.")
+
+            if response.status_code == httpx.codes.TOO_MANY_REQUESTS:
+                if attempt == self._max_retries - 1:
+                    raise RuntimeError(
+                        f"EODHD rate limit still hit after {self._max_retries} retries. "
+                        f"Reduce concurrency, or check the daily budget at /api/user."
+                    )
+                retry_after = response.headers.get("Retry-After")
+                pause = float(retry_after) if retry_after and retry_after.isdigit() else delay
+                logger.debug("429 on {}, sleeping {:.1f}s", path, pause)
+                time.sleep(pause)
+                delay *= 2
+                continue
+
+            response.raise_for_status()
+            return response.json()
+
+        raise RuntimeError("unreachable")  # pragma: no cover
 
     # -- protocol -----------------------------------------------------------
 

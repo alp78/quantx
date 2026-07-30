@@ -92,7 +92,7 @@ def main() -> int:
             Timeframe.D1,
             since=SINCE,
             until=UNTIL,
-            max_workers=8,
+            max_workers=4,
             on_progress=lambda done, total: logger.info(
                 "  {:,}/{:,} ({:.0%})", done, total, done / total
             ),
