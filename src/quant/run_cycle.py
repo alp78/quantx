@@ -25,7 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -41,7 +41,7 @@ from quant.execution.broker import Broker
 from quant.execution.cycle import TradingCycle, target_to_orders
 from quant.execution.journal import OrderJournal
 from quant.execution.paper import PaperBroker
-from quant.execution.plan import SystemPlanner, rules_for
+from quant.execution.plan import Plan, SystemPlanner, rules_for
 from quant.execution.reconcile import reconcile
 from quant.notify.telegram import TelegramNotifier, format_digest
 from quant.research.panel import Panel
@@ -58,6 +58,7 @@ __all__ = [
     "STRATEGIES",
     "TRADED_SYSTEM",
     "build_parser",
+    "check_decisions_survive",
     "load_targets",
     "main",
     "plan_targets",
@@ -194,6 +195,32 @@ def _lot_sizer(broker: Broker) -> Callable[[Symbol], float] | None:
     return lot_size
 
 
+def check_decisions_survive(plan: Plan, orders: Sequence[object]) -> None:
+    """Refuse a cycle that decided to act and is about to do nothing.
+
+    Three defects in one day shared this shape, and none of them raised:
+
+    * an empty target book read as "sell everything";
+    * whole-share sizing on a $200 account floored every candidate to zero;
+    * ``target_to_orders`` floored the fractions the sizer had just planned.
+
+    Each reported success. The third is the one this catches directly — a plan
+    with entries that produces no orders is a contradiction between two layers,
+    and it looks exactly like a day with no setups.
+
+    Deliberately *not* raised when the plan itself is empty: a genuinely quiet
+    day is allowed, and the planner's funnel warning covers explaining it.
+    """
+    if plan.does_nothing or orders:
+        return
+    raise SystemExit(
+        f"planned {len(plan.entries)} entry(ies) and {len(plan.exits)} exit(s) but "
+        "produced no orders. The decision and execution layers disagree — most "
+        "likely the venue lot size does not match what sizing assumed. "
+        f"Sizing said: {plan.funnel}"
+    )
+
+
 def plan_targets(
     strategy: PortfolioStrategy,
     panel: Panel,
@@ -203,8 +230,13 @@ def plan_targets(
     *,
     stop_policy: StopPolicy,
     lot_size: float = FRACTIONAL_LOT,
-) -> tuple[dict[Symbol, Decimal], dict[Symbol, PositionState]]:
-    """Run the system over the latest bar and return targets plus new state."""
+) -> Plan:
+    """Run the system over the latest bar and return the whole plan.
+
+    The plan rather than just its targets, because the caller has to be able to
+    check that the decisions survived translation into orders — see
+    :func:`check_decisions_survive`.
+    """
     strategy.prepare(panel, benchmark)
     calendar = list(panel.index)
     held = journal.positions(calendar=calendar)
@@ -235,7 +267,7 @@ def plan_targets(
         cash=float(broker.get_cash()),
     )
     logger.info("planned {}", plan)
-    return plan.targets, plan.positions
+    return plan
 
 
 def build_broker(venue: str, state_dir: Path) -> Broker:
@@ -336,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     targets = load_targets(args.targets)
+    plan: Plan | None = None
     planned_state: dict[Symbol, PositionState] | None = None
     calendar: list[datetime] = []
     if args.strategy:
@@ -345,7 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("{}", panel)
         check_freshness(panel, now=now)
         calendar = list(panel.index)
-        targets, planned_state = plan_targets(
+        plan = plan_targets(
             STRATEGIES[args.strategy](),
             panel,
             benchmark,
@@ -354,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
             stop_policy=StopPolicy(args.stop_policy),
             lot_size=float(lot),
         )
+        targets, planned_state = plan.targets, plan.positions
 
     if args.dry_run:
         # Reconcile and decide, then stop before anything is journalled. Useful
@@ -361,10 +395,16 @@ def main(argv: list[str] | None = None) -> int:
         report = reconcile(journal, broker)
         held = {s: p.quantity for s, p in broker.get_positions().items()}
         planned = target_to_orders(targets, held, lot_size=lot)
+        if plan is not None:
+            check_decisions_survive(plan, planned)
         for symbol, side, quantity in planned:
             logger.info("would {} {} {}", side.value, quantity, symbol)
         logger.info("dry run: {} order(s), reconciliation {}", len(planned), report)
         return 0 if report.ok else 1
+
+    if plan is not None:
+        held_now = {s: p.quantity for s, p in broker.get_positions().items()}
+        check_decisions_survive(plan, target_to_orders(targets, held_now, lot_size=lot))
 
     report = cycle.run(cycle_id, targets, peak_equity=args.peak_equity)
     cycle.collect_fills()

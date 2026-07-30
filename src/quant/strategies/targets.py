@@ -46,6 +46,7 @@ from quant.types import Symbol
 __all__ = [
     "CASH_BUFFER",
     "Entry",
+    "EntryFunnel",
     "Exit",
     "PositionState",
     "Quote",
@@ -53,6 +54,7 @@ __all__ = [
     "StopPolicy",
     "evaluate_exits",
     "plan_entries",
+    "plan_entries_with_funnel",
     "ratchet_stops",
 ]
 
@@ -232,6 +234,65 @@ def ratchet_stops(
     return updated
 
 
+@dataclass(frozen=True, slots=True)
+class EntryFunnel:
+    """Where the candidates went.
+
+    Three separate defects in one day shared a shape: a stage produced nothing
+    and reported success. Whole-share sizing floored every candidate on a $200
+    account to zero units; the execution layer floored the fractions the sizer
+    had planned; an empty target book was read as "sell everything". None
+    raised, none logged, and all three are indistinguishable from a quiet day
+    on which the strategy simply did not want to trade.
+
+    That ambiguity is the bug. This makes "no entries" say *why* there were no
+    entries, so a configuration fault cannot masquerade as market conditions.
+    """
+
+    ranked: int = 0
+    """Candidates the strategy offered."""
+
+    slots_free: int = 0
+    already_held: int = 0
+    no_quote: int = 0
+    """No bar, or a bar that is not tradable."""
+
+    no_usable_stop: int = 0
+    """The stop was missing, or not below the price — routine on distressed
+    names where the ATR multiple exceeds the whole share price."""
+
+    untradeable: int = 0
+    """The venue will not open this symbol at all."""
+
+    below_one_lot: int = 0
+    """Sized to less than the smallest increment the venue accepts. **This is
+    the one that means a misconfiguration rather than a market state**: it fires
+    for every candidate at once when the lot size does not suit the account."""
+
+    taken: int = 0
+
+    @property
+    def reached_sizing(self) -> int:
+        return self.untradeable + self.below_one_lot + self.taken
+
+    @property
+    def starved_by_lot_size(self) -> bool:
+        """Nothing was taken, and everything that got as far as sizing died there.
+
+        A cycle in this state is not declining to trade; it cannot trade.
+        """
+        return self.taken == 0 and self.reached_sizing > 0 and self.below_one_lot > 0
+
+    def __str__(self) -> str:
+        return (
+            f"{self.ranked:,} ranked, {self.slots_free} slot(s) free -> "
+            f"{self.taken} taken "
+            f"({self.already_held:,} held, {self.no_quote:,} no quote, "
+            f"{self.no_usable_stop:,} no usable stop, "
+            f"{self.untradeable:,} untradeable, {self.below_one_lot:,} below one lot)"
+        )
+
+
 def plan_entries(
     ranked: Sequence[Symbol],
     positions: Mapping[Symbol, PositionState],
@@ -245,6 +306,9 @@ def plan_entries(
     lot_size_for: Callable[[Symbol], float] | None = None,
 ) -> list[Entry]:
     """Size the best candidates into the free slots.
+
+    See :func:`plan_entries_with_funnel` when the caller needs to know why a
+    candidate did not become an entry.
 
     ``lot_size_for`` overrides :attr:`SizingRules.lot_size` per symbol, because
     tradeability is not uniform: Alpaca will sell a nine-decimal fraction of
@@ -278,9 +342,44 @@ def plan_entries(
     would plan a book that cannot be paid for, and the shortfall would land on
     whichever order the venue happened to process last.
     """
+    return plan_entries_with_funnel(
+        ranked,
+        positions,
+        quotes,
+        stops,
+        equity=equity,
+        cash=cash,
+        rules=rules,
+        exiting=exiting,
+        lot_size_for=lot_size_for,
+    )[0]
+
+
+def plan_entries_with_funnel(
+    ranked: Sequence[Symbol],
+    positions: Mapping[Symbol, PositionState],
+    quotes: Mapping[Symbol, Quote],
+    stops: Mapping[Symbol, float],
+    *,
+    equity: float,
+    cash: float,
+    rules: SizingRules,
+    exiting: Collection[Symbol] = (),
+    lot_size_for: Callable[[Symbol], float] | None = None,
+) -> tuple[list[Entry], EntryFunnel]:
+    """:func:`plan_entries`, and an account of what happened to the rest."""
     free = rules.max_positions - sum(1 for s in positions if s not in exiting)
+    counts = dict.fromkeys(
+        ("already_held", "no_quote", "no_usable_stop", "untradeable", "below_one_lot"), 0
+    )
+
+    def funnel(entries: list[Entry]) -> EntryFunnel:
+        return EntryFunnel(
+            ranked=len(ranked), slots_free=max(0, free), taken=len(entries), **counts
+        )
+
     if free <= 0 or equity <= 0 or cash <= 0:
-        return []
+        return [], funnel([])
 
     available = cash * (1.0 - rules.cash_buffer)
     entries: list[Entry] = []
@@ -288,14 +387,17 @@ def plan_entries(
         if len(entries) >= free:
             break
         if symbol in positions:
+            counts["already_held"] += 1
             continue
 
         quote = quotes.get(symbol)
         stop = stops.get(symbol)
         if quote is None or not quote.is_tradable or stop is None:
+            counts["no_quote"] += 1
             continue
         price = quote.close
         if not (0 < stop < price):
+            counts["no_usable_stop"] += 1
             continue
 
         raw = position_size(
@@ -309,6 +411,7 @@ def plan_entries(
         if lot <= 0:
             # The venue will not trade this symbol at all. Skipping keeps the
             # slot open for the next candidate rather than losing it.
+            counts["untradeable"] += 1
             continue
 
         # Round down to a whole lot, never up: rounding up sizes above the risk
@@ -317,9 +420,10 @@ def plan_entries(
         lots = int(min(raw, available / price) / lot)
         units = lots * lot
         if units < lot:
+            counts["below_one_lot"] += 1
             continue
 
         available -= units * price
         entries.append(Entry(symbol=symbol, units=units, stop=stop, reference_price=price))
 
-    return entries
+    return entries, funnel(entries)

@@ -14,10 +14,15 @@ from decimal import Decimal
 import pytest
 
 from quant.execution.cycle import target_to_orders
-from quant.execution.plan import rules_for
-from quant.run_cycle import FRACTIONAL_LOT, FRACTIONAL_LOT_DECIMAL, venue_lot_size
+from quant.execution.plan import Plan, rules_for
+from quant.run_cycle import (
+    FRACTIONAL_LOT,
+    FRACTIONAL_LOT_DECIMAL,
+    check_decisions_survive,
+    venue_lot_size,
+)
 from quant.strategies.bensdorp import LongTrendLowVolatility
-from quant.strategies.targets import Quote, plan_entries
+from quant.strategies.targets import Entry, Quote, plan_entries, plan_entries_with_funnel
 from quant.types import Symbol
 
 A = Symbol("AAA.US")
@@ -121,6 +126,95 @@ def test_a_whole_share_symbol_is_taken_when_it_fits():
         prices={A: 90.0},
     )
     assert entries[0].units == pytest.approx(round(entries[0].units))
+
+
+# -- the recurring shape, guarded ---------------------------------------------
+
+
+def test_the_funnel_says_why_nothing_was_entered():
+    """ "0 entries" alone cannot tell a quiet market from a broken lot size."""
+    entries, funnel = plan_entries_with_funnel(
+        [A],
+        {},
+        {A: quote(90.0)},
+        {A: 81.0},
+        equity=200.0,
+        cash=200.0,
+        rules=rules_for(LongTrendLowVolatility(), lot_size=1.0),
+    )
+    assert entries == []
+    assert funnel.below_one_lot == 1
+    assert funnel.starved_by_lot_size
+    assert "below one lot" in str(funnel)
+
+
+def test_a_quiet_market_is_not_reported_as_starved():
+    """No usable stop is a market state, not a misconfiguration."""
+    _, funnel = plan_entries_with_funnel(
+        [A],
+        {},
+        {A: quote(90.0)},
+        {A: 95.0},  # stop above price — routine on distressed names
+        equity=200.0,
+        cash=200.0,
+        rules=rules_for(LongTrendLowVolatility(), lot_size=FRACTIONAL_LOT),
+    )
+    assert funnel.no_usable_stop == 1
+    assert not funnel.starved_by_lot_size
+
+
+def test_the_funnel_accounts_for_every_candidate():
+    """A count that does not add up is a blind spot in the diagnosis."""
+    ranked = [A, B, Symbol("CCC.US")]
+    entries, funnel = plan_entries_with_funnel(
+        ranked,
+        {},
+        {A: quote(90.0), B: quote(50.0)},  # CCC has no quote at all
+        {A: 81.0, B: 45.0},
+        equity=100_000.0,
+        cash=100_000.0,
+        rules=rules_for(LongTrendLowVolatility(), lot_size=FRACTIONAL_LOT),
+    )
+    accounted = (
+        funnel.already_held
+        + funnel.no_quote
+        + funnel.no_usable_stop
+        + funnel.untradeable
+        + funnel.below_one_lot
+        + funnel.taken
+    )
+    assert accounted == len(ranked)
+    assert funnel.taken == len(entries) == 2
+    assert funnel.no_quote == 1
+
+
+def test_a_plan_that_produces_no_orders_is_refused():
+    """The third defect, caught at the boundary where it happened.
+
+    A plan with entries that turns into no orders is two layers disagreeing,
+    and it is indistinguishable from a day with no setups.
+    """
+    plan = Plan(
+        targets={A: Decimal("0.222222222")},
+        positions={},
+        entries=[Entry(symbol=A, units=0.222222222, stop=81.0, reference_price=90.0)],
+    )
+    with pytest.raises(SystemExit, match="disagree"):
+        check_decisions_survive(plan, [])
+
+
+def test_a_genuinely_empty_plan_is_allowed():
+    """A quiet day must not be an error, or the guard is noise."""
+    check_decisions_survive(Plan(targets={}, positions={}), [])
+
+
+def test_a_plan_that_produces_orders_passes():
+    plan = Plan(
+        targets={A: Decimal("0.2")},
+        positions={},
+        entries=[Entry(symbol=A, units=0.2, stop=81.0, reference_price=90.0)],
+    )
+    check_decisions_survive(plan, [(A, "buy", Decimal("0.2"))])
 
 
 # -- invariants that must survive the change ---------------------------------

@@ -37,13 +37,14 @@ from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioStrategy
 from quant.strategies.targets import (
     Entry,
+    EntryFunnel,
     Exit,
     PositionState,
     Quote,
     SizingRules,
     StopPolicy,
     evaluate_exits,
-    plan_entries,
+    plan_entries_with_funnel,
     ratchet_stops,
 )
 from quant.types import Symbol
@@ -108,6 +109,18 @@ class Plan:
     exits: list[Exit] = field(default_factory=list)
     entries: list[Entry] = field(default_factory=list)
 
+    funnel: EntryFunnel = field(default_factory=EntryFunnel)
+    """Why the candidates that did not become entries did not become entries.
+
+    Carried on the plan rather than logged and dropped, because the caller is
+    the only thing that can tell a quiet market from a misconfiguration, and it
+    needs the counts to do it.
+    """
+
+    @property
+    def does_nothing(self) -> bool:
+        return not self.exits and not self.entries
+
     def __str__(self) -> str:
         return (
             f"{len(self.exits)} exit(s), {len(self.entries)} entry(ies), "
@@ -171,7 +184,7 @@ class SystemPlanner:
             for symbol, quote in candidates.items()
             if quote.close > 0
         }
-        entries = plan_entries(
+        entries, funnel = plan_entries_with_funnel(
             ranked,
             book,
             candidates,
@@ -204,6 +217,12 @@ class SystemPlanner:
         for closing in exits:
             targets[closing.symbol] = Decimal(0)
 
-        plan = Plan(targets=targets, positions=held, exits=exits, entries=entries)
+        plan = Plan(targets=targets, positions=held, exits=exits, entries=entries, funnel=funnel)
         logger.info("bar {}: {}", bar, plan)
+        # Say why nothing was entered whenever there was room to enter
+        # something. "0 entries" alone cannot distinguish a market with no
+        # setups from a lot size that makes every setup unaffordable, and that
+        # ambiguity has now hidden three separate defects.
+        if not entries and funnel.slots_free > 0 and funnel.ranked > 0:
+            logger.warning("bar {}: no entries — {}", bar, funnel)
         return plan
