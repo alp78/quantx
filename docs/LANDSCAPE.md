@@ -489,6 +489,56 @@ that endpoint is the sane path.
 
 ---
 
+## 9b. The decision: trade System 4 alone
+
+Recorded here because it is the conclusion the rest of this document was
+gathering evidence for, and because `run_cycle.TRADED_SYSTEM` points at it.
+
+**Both systems clear a fair null.** Drift-neutral permutation, `EVALUATED`
+stops, 1,686 symbols, 200 permutations, Sharpe as the statistic:
+
+| | observed | null median | null max | beat or matched | p |
+|---|---|---|---|---|---|
+| System 1 | 0.8957 | 0.2041 | 0.5362 | 0 / 200 | ≤ 0.005 |
+| System 4 | 0.9005 | −0.2514 | 0.2050 | 0 / 200 | ≤ 0.005 |
+
+So significance does not decide it. Two things do.
+
+**System 1's record is largely the late 1990s.** From 2001 its CAGR falls
+19.94% → 10.34% and its MAR 0.48 → 0.26. System 4 barely moves: 12.37% →
+11.22%, MAR 0.58 → **0.63**, i.e. slightly *better* outside the window that
+produced its headline numbers.
+
+**Every blend scores below System 4 alone.**
+
+| MAR | full history | from 2001 |
+|---|---|---|
+| System 1 | 0.48 | 0.26 |
+| System 4 | **0.58** | **0.63** |
+| equal-risk (35/65) | 0.49 | 0.44 |
+| 50/50 | 0.48 | 0.38 |
+
+`scripts/correlation.py` prints a verdict of "distinct enough to budget
+separately", on a diversification ratio of 1.14–1.16. That verdict measures
+*volatility*, and volatility does diversify between these two. Drawdown does
+not: both are long-only equity and they fall together. The ratio is not wrong,
+it is answering a different question than the one that decides an allocation.
+
+Note also that System 1's null distribution sits far higher (median 0.204
+against System 4's −0.251). A randomly permuted panel earns a positive Sharpe
+under System 1's ranking, so System 1 needs a larger raw number to say the same
+thing — consistent with everything above.
+
+**The tax constraint binds regardless.** Post-2000 turnover stops breaching
+Circular 36 (worst 4.69× and 4.37× against the 5× limit; the 1999–2000 breaches
+were a dot-com artefact), but the six-month holding criterion fails badly —
+26% of exits held 6m+, median hold 45–80 days. Circular 36 requires *all*
+criteria, so the safe harbour is unavailable either way. Anyone trading these
+systems from Switzerland should plan on not having it; that is a conversation
+for a fiduciary, not a parameter to tune.
+
+---
+
 ## 10. Priority
 
 Ordered by expected value, not by effort.
@@ -507,21 +557,25 @@ Ordered by expected value, not by effort.
 **Now — validity, before more capital or more strategies**
 
 1. CPCV + PBO alongside walk-forward (§3.1)
-2. Audit embargo against actual holding period (§3.3)
-3. Equal-**risk** rather than equal-capital weights across S1 and S4 (§5.4)
+2. ~~Audit embargo against actual holding period (§3.3)~~ — done, and it was
+   silently halving the walk-forward record
+3. ~~Equal-**risk** rather than equal-capital weights across S1 and S4 (§5.4)~~
+   — measured, and the answer was to drop System 1 (§9b)
 
 **Next — before live money**
 
-4. Wire `run_cycle.py` to `SystemPlanner` — the bridge exists and is gated, but
-   the entry point still reads targets from a file
-5. Decide the stop policy against a measured cost (§6.1, and `StopPolicy`)
+4. ~~Wire `run_cycle.py` to `SystemPlanner`~~ — done, gated by
+   `tests/test_parity.py`
+5. ~~Decide the stop policy against a measured cost (§6.1)~~ — `EVALUATED` wins
+   on every metric and is now the default
 
 **Then — live**
 
-6. Alpaca adapter with fractional support
+6. ~~Alpaca adapter with fractional support~~ — written, but **never rehearsed
+   against the network**; there is no account yet (RUNBOOK §4b)
 7. Marketable limit orders with multi-cycle partial fills (§6.2)
 8. Realised slippage measurement feeding back into the cost model (§6.3)
-9. Pre-trade bar freshness gate (§6.4)
+9. ~~Pre-trade bar freshness gate (§6.4)~~ — done, `check_freshness`
 
 **Ongoing**
 

@@ -46,7 +46,7 @@ from quant.research.panel import Panel
 from quant.research.portfolio import run_portfolio
 from quant.research.synthetic import random_walk_bars
 from quant.risk.kill_switch import KillSwitch
-from quant.run_cycle import check_freshness, main, plan_targets
+from quant.run_cycle import TRADED_SYSTEM, build_parser, check_freshness, main, plan_targets
 from quant.strategies.bensdorp import atr_frame
 from quant.strategies.targets import PositionState, StopPolicy
 from quant.types import OrderSide, Symbol
@@ -382,6 +382,36 @@ def test_strategy_and_targets_are_alternatives(tmp_path: Path):
     targets.write_text("{}")
     with pytest.raises(SystemExit, match="alternatives"):
         main(["--strategy", "1", "--targets", str(targets), "--state-dir", str(tmp_path)])
+
+
+def test_neither_strategy_nor_targets_refuses_to_run(tmp_path: Path):
+    """The defect this pins: no targets means sell everything.
+
+    ``deploy/quant.service`` invoked the entry point with no arguments, which
+    produced an empty target book — and ``target_to_orders`` turns an empty
+    book into a SELL for every position held. The deployed timer would have
+    liquidated the account on every tick, silently and successfully.
+    """
+    with pytest.raises(SystemExit, match="liquidates every"):
+        main(["--state-dir", str(tmp_path)])
+
+
+def test_an_empty_book_can_still_be_asked_for_explicitly(tmp_path: Path):
+    """Flattening is a legitimate instruction — it just has to be one."""
+    targets = tmp_path / "flat.json"
+    targets.write_text("{}")
+    assert main(["--targets", str(targets), "--state-dir", str(tmp_path), "--dry-run"]) == 0
+
+
+def test_the_default_stop_policy_is_one_the_venue_can_honour():
+    """RESTING was the default, and Alpaca will not hold a stop on a fraction.
+
+    A default the venue cannot honour means the backtest and the live system
+    describe different systems, and the gap shows up as drawdowns the backtest
+    never reported.
+    """
+    args = build_parser().parse_args(["--strategy", TRADED_SYSTEM])
+    assert StopPolicy(args.stop_policy) is StopPolicy.EVALUATED
 
 
 def test_planning_refuses_when_stop_state_and_venue_disagree(panel: Panel, tmp_path: Path):

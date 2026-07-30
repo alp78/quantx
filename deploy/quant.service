@@ -9,7 +9,11 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=%h/quant
-ExecStart=%h/quant/.quant/bin/python -m quant.run_cycle
+# Spelled out rather than relying on defaults. This line used to read just
+# `-m quant.run_cycle`, which produced an empty target book -- and an empty
+# target book is a sell order for every position held. The entry point now
+# refuses that, but the unit should say what it trades regardless.
+ExecStart=%h/quant/.quant/bin/python -m quant.run_cycle --strategy 4 --stop-policy evaluated
 
 # A failed cycle is not retried automatically. The next scheduled tick
 # reconciles from whatever state the venue is actually in; fast retries against

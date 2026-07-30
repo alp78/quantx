@@ -50,12 +50,33 @@ from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatil
 from quant.strategies.targets import PositionState, StopPolicy
 from quant.types import Symbol, Timeframe
 
-__all__ = ["MAX_BAR_AGE", "STRATEGIES", "load_targets", "main", "plan_targets"]
+__all__ = [
+    "MAX_BAR_AGE",
+    "STRATEGIES",
+    "TRADED_SYSTEM",
+    "build_parser",
+    "load_targets",
+    "main",
+    "plan_targets",
+]
 
 STRATEGIES: dict[str, type[LongTrendHighMomentum] | type[LongTrendLowVolatility]] = {
     "1": LongTrendHighMomentum,
     "4": LongTrendLowVolatility,
 }
+
+#: The system this project actually trades.
+#:
+#: Both systems clear a drift-neutral permutation null under ``EVALUATED``
+#: (p <= 0.005, 0 of 200 permutations for each), so the choice is not about
+#: statistical significance. It is about what survives outside the window that
+#: produced the headline numbers: from 2001 System 1 returns 10.34% CAGR at
+#: MAR 0.26, against System 4's 11.22% at MAR 0.63 — and System 4's post-2000
+#: MAR is *better* than its full-history 0.58, while System 1's collapses from
+#: 0.48. Every blend of the two scores below System 4 alone on MAR in both
+#: periods: volatility diversifies between them, drawdown does not, because
+#: both are long-only equity and fall together.
+TRADED_SYSTEM = "4"
 
 #: Refuse to trade on a panel whose last bar is older than this.
 #:
@@ -176,7 +197,8 @@ def build_broker(venue: str, state_dir: Path) -> Broker:
     raise SystemExit(f"venue {venue!r} is not wired up")
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The command line, separately from running it, so defaults are testable."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--venue", choices=("paper", "alpaca"), default="paper")
     parser.add_argument("--state-dir", type=Path, default=settings.state_dir)
@@ -186,15 +208,17 @@ def main(argv: list[str] | None = None) -> int:
         choices=sorted(STRATEGIES),
         default=None,
         help="compute targets from this system instead of reading --targets. "
-        "Uses the same decision code as the backtest; see quant.execution.plan.",
+        "Uses the same decision code as the backtest; see quant.execution.plan. "
+        f"System {TRADED_SYSTEM} is the one this project trades — see docs/LANDSCAPE.md.",
     )
     parser.add_argument(
         "--stop-policy",
         choices=[p.value for p in StopPolicy],
-        default=StopPolicy.RESTING.value,
-        help="RESTING assumes the venue holds the stop. A venue that cannot — "
-        "Alpaca will not on a fractional position — needs EVALUATED, and the "
-        "backtest must be run the same way or its drawdowns are fiction.",
+        default=StopPolicy.EVALUATED.value,
+        help="EVALUATED checks stops at the close, which is what Alpaca forces "
+        "on a fractional position and is also the better policy when measured. "
+        "RESTING assumes the venue holds the stop; a backtest run under a policy "
+        "the venue cannot honour reports drawdowns that are fiction.",
     )
     parser.add_argument("--start", type=int, default=2005, help="first year of history to load")
     parser.add_argument("--system", default="system4")
@@ -214,10 +238,26 @@ def main(argv: list[str] | None = None) -> int:
         "switch blind until a new peak is set.",
     )
     parser.add_argument("--dry-run", action="store_true", help="decide but do not send")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
 
     if args.strategy and args.targets:
         raise SystemExit("--strategy and --targets are alternatives; pass one")
+    if not args.strategy and not args.targets:
+        # Neither used to mean "no targets", and no targets means every held
+        # position is a sell. The systemd unit invoked this with no arguments,
+        # so the deployed timer would have liquidated the whole book on every
+        # tick. An empty book is a valid *instruction* — pass a --targets file
+        # containing {} — but it must never be what a missing argument means.
+        raise SystemExit(
+            f"pass --strategy (this project trades {TRADED_SYSTEM}) or --targets. "
+            "Neither would mean an empty target book, which liquidates every "
+            "position; if that is what you want, say so with an explicit "
+            "--targets file containing {}."
+        )
 
     now = datetime.now(UTC)
     cycle_id = args.cycle_id or f"{now:%Y%m%d}"
