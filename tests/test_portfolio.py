@@ -768,7 +768,8 @@ def test_price_filter_uses_the_traded_price_not_the_adjusted_one():
     system = LongTrendHighMomentum(min_dollar_volume=0.0, min_price=5.0)
     system.prepare(panel, None)
     assert system._eligible is not None
-    eligible = system._eligible["SPLIT"]
+    assert system._column is not None
+    eligible = system._eligible[:, system._column[Symbol("SPLIT")]]
 
     adjusted_would_pass = (panel.close["SPLIT"] >= 5.0).sum()
     assert adjusted_would_pass == 0, "fixture is not split-adjusted enough to test this"
@@ -831,8 +832,11 @@ def test_regime_filter_blocks_entries_when_the_index_is_below_its_average():
     system = LongTrendHighMomentum(min_dollar_volume=0.0, min_price=0.0)
     system.prepare(panel, falling)
     assert system._eligible is not None
-    assert system._eligible.dtypes.unique().tolist() == [bool], "regime mul lost boolean dtype"
-    assert not system._eligible.to_numpy().any(), "entries allowed with the index below its SMA"
+    # Boolean, not float. The regime multiply can widen the frame to float, and
+    # a NaN cast straight to bool is True — which would make every missing bar
+    # eligible. `_cache` converts through `> 0` for exactly this reason.
+    assert system._eligible.dtype == np.bool_, "eligibility is not boolean"
+    assert not system._eligible.any(), "entries allowed with the index below its SMA"
 
     result = run_portfolio(panel, system, benchmark=falling, warmup=250)
     assert result.n_trades == 0

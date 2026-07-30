@@ -50,34 +50,68 @@ __all__ = [
 
 @dataclass(slots=True)
 class _TrendSystemBase:
-    """Shared machinery. Both systems differ only in filters, setup and ranking."""
+    """Shared machinery. Both systems differ only in filters, setup and ranking.
+
+    **Indicators are cached as numpy, not pandas.** ``ranked_candidates`` is
+    called once per bar — 6,294 times over a 25-year backtest — and profiling
+    put 65% of the whole run inside it, almost all of that in pandas' per-row
+    indexing machinery rather than in any arithmetic. Frames are built with
+    pandas because that is where the rolling windows live, then converted once
+    here. The event loop touches arrays only.
+    """
 
     max_positions: int = 10
     risk_fraction: float = 0.02
     max_position_fraction: float = 0.10
 
-    _eligible: pd.DataFrame | None = None
-    _rank: pd.DataFrame | None = None
-    _atr: pd.DataFrame | None = None
+    _eligible: np.ndarray | None = None
+    _rank: np.ndarray | None = None
+    _atr: np.ndarray | None = None
     _symbols: list[Symbol] | None = None
+    _column: dict[Symbol, int] | None = None
 
     @property
     def trailing_stop_pct(self) -> float:  # overridden
         return 0.0
 
+    def _cache(
+        self, panel: Panel, eligible: pd.DataFrame, rank: pd.DataFrame, atr: pd.DataFrame
+    ) -> None:
+        """Freeze the prepared frames into arrays for the event loop."""
+        # Via float, not ``astype(bool)``: a NaN cast to bool is True, which
+        # would make every missing bar eligible. ``NaN > 0`` is False.
+        self._eligible = eligible.to_numpy(dtype=np.float64) > 0.0
+        self._rank = rank.to_numpy(dtype=np.float64)
+        self._atr = atr.to_numpy(dtype=np.float64)
+        self._symbols = panel.symbols
+        self._column = {symbol: k for k, symbol in enumerate(self._symbols)}
+
     def ranked_candidates(self, i: int) -> list[Symbol]:
         if self._eligible is None or self._rank is None or self._symbols is None:
             raise RuntimeError("prepare() must be called before ranked_candidates()")
 
-        eligible = self._eligible.iloc[i]
-        if not bool(eligible.any()):
+        eligible = self._eligible[i]
+        if not eligible.any():
             return []
 
-        scores = self._rank.iloc[i].where(eligible)
-        scores = scores.dropna()
-        if scores.empty:
+        scores = self._rank[i]
+        usable = np.flatnonzero(eligible & np.isfinite(scores))
+        if usable.size == 0:
             return []
-        return [Symbol(s) for s in scores.sort_values(ascending=self._rank_ascending).index]
+
+        # Stable, so ties break by column order and two runs over the same panel
+        # rank identically. pandas' default sort is not stable, which left tie
+        # order unspecified — reproducible beats faithful-to-an-accident here.
+        key = scores[usable] if self._rank_ascending else -scores[usable]
+        return [self._symbols[k] for k in usable[np.argsort(key, kind="stable")]]
+
+    def _atr_stop(self, symbol: Symbol, i: int, fill_price: float, multiple: float) -> float:
+        if self._atr is None or self._column is None:
+            raise RuntimeError("prepare() must be called first")
+        atr = self._atr[i, self._column[symbol]]
+        if not np.isfinite(atr) or atr <= 0:
+            return float("nan")
+        return fill_price - multiple * float(atr)
 
     @property
     def _rank_ascending(self) -> bool:
@@ -123,7 +157,7 @@ class LongTrendHighMomentum(_TrendSystemBase):
         regime = index_above_sma(benchmark, panel, self.index_sma)
         setup = sma(panel.close, self.fast_sma) > sma(panel.close, self.slow_sma)
 
-        self._eligible = (
+        eligible = (
             (liquidity > self.min_dollar_volume)
             # The $5 floor is about the price on the screen that day. Tested
             # against adjusted prices it excludes AAPL until October 2007.
@@ -132,17 +166,15 @@ class LongTrendHighMomentum(_TrendSystemBase):
             & panel.tradable
         ).mul(regime, axis=0)
 
-        self._rank = panel.close / panel.close.shift(self.roc_window) - 1.0
-        self._atr = atr_frame(panel, self.atr_window)
-        self._symbols = panel.symbols
+        self._cache(
+            panel,
+            eligible,
+            panel.close / panel.close.shift(self.roc_window) - 1.0,
+            atr_frame(panel, self.atr_window),
+        )
 
     def initial_stop(self, symbol: Symbol, i: int, fill_price: float) -> float:
-        if self._atr is None:
-            raise RuntimeError("prepare() must be called first")
-        atr = self._atr.to_numpy()[i, self._atr.columns.get_loc(symbol)]
-        if not np.isfinite(atr) or atr <= 0:
-            return float("nan")
-        return fill_price - self.atr_multiple * float(atr)
+        return self._atr_stop(symbol, i, fill_price, self.atr_multiple)
 
 
 @dataclass(slots=True)
@@ -190,7 +222,7 @@ class LongTrendLowVolatility(_TrendSystemBase):
         regime = index_above_sma(benchmark, panel, self.index_sma)
         setup = panel.close > sma(panel.close, self.trend_sma)
 
-        self._eligible = (
+        eligible = (
             (liquidity > self.min_dollar_volume)
             & (volatility >= self.min_volatility)
             & (volatility <= self.max_volatility)
@@ -198,14 +230,12 @@ class LongTrendLowVolatility(_TrendSystemBase):
             & panel.tradable
         ).mul(regime, axis=0)
 
-        self._rank = rsi_frame(panel.close, self.rsi_window)
-        self._atr = atr_frame(panel, self.atr_window)
-        self._symbols = panel.symbols
+        self._cache(
+            panel,
+            eligible,
+            rsi_frame(panel.close, self.rsi_window),
+            atr_frame(panel, self.atr_window),
+        )
 
     def initial_stop(self, symbol: Symbol, i: int, fill_price: float) -> float:
-        if self._atr is None:
-            raise RuntimeError("prepare() must be called first")
-        atr = self._atr.to_numpy()[i, self._atr.columns.get_loc(symbol)]
-        if not np.isfinite(atr) or atr <= 0:
-            return float("nan")
-        return fill_price - self.atr_multiple * float(atr)
+        return self._atr_stop(symbol, i, fill_price, self.atr_multiple)
