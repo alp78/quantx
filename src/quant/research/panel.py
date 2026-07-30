@@ -149,12 +149,8 @@ class Panel:
             # Order matters: remove bad prints first, then look for security
             # joins in what remains. A spike left in place looks like two
             # discontinuities and would split an otherwise sound series.
-            bad = bad_price_mask(
-                fields["open"], fields["high"], fields["low"], fields["close"]
-            )
-            bad |= recycled_ticker_mask(
-                fields["close"].mask(bad), fields["volume"].mask(bad)
-            )
+            bad = bad_price_mask(fields["open"], fields["high"], fields["low"], fields["close"])
+            bad |= recycled_ticker_mask(fields["close"].mask(bad), fields["volume"].mask(bad))
             if bool(bad.to_numpy().any()):
                 logger.info(
                     "scrubbed {:,} unusable bars across {:,} symbols",

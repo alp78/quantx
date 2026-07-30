@@ -477,9 +477,7 @@ def recycled_ticker_mask(
     return blank
 
 
-def _terminal_stub(
-    valid: pd.DataFrame, departs_before: pd.DataFrame, max_run: int
-) -> pd.DataFrame:
+def _terminal_stub(valid: pd.DataFrame, departs_before: pd.DataFrame, max_run: int) -> pd.DataFrame:
     """The final run of prices that leaves the level and never comes back.
 
     FleetBoston is acquired by Bank of America and EODHD writes 42.67 -> 0.055

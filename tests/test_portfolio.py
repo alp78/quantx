@@ -22,6 +22,23 @@ from quant.risk.sizing import atr as atr_single
 from quant.strategies.bensdorp import LongTrendHighMomentum, atr_frame, rsi_frame
 from quant.types import Symbol
 
+PRICE_COLUMNS = ("open", "high", "low", "close")
+
+
+def scale(
+    frame: pd.DataFrame,
+    rows: slice,
+    factor: float,
+    columns: tuple[str, ...] = PRICE_COLUMNS,
+) -> None:
+    """Multiply a block of columns in place.
+
+    Label-based so it stays typed: ``Index.get_loc`` is declared as possibly
+    returning a slice or a boolean mask, which only happens for a non-unique
+    index, and pandas-stubs cannot see that these are unique.
+    """
+    frame.loc[frame.index[rows], list(columns)] *= factor
+
 
 def make_panel(n_symbols: int = 30, n_bars: int = 600, seed: int = 0) -> Panel:
     """Independent random walks. No cross-sectional structure whatsoever."""
@@ -289,8 +306,7 @@ def test_panel_scrubs_round_trip_spikes():
     """ISA.US prints 970 -> 9800 -> 0.02 -> 9630 over four sessions."""
     bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
     frame = bars[Symbol("S00")].copy()
-    for column in ("open", "high", "low", "close"):
-        frame.iloc[100, frame.columns.get_loc(column)] *= 10.0  # spike, undone next bar
+    scale(frame, slice(100, 101), 10.0)  # spike, undone next bar
     bars[Symbol("S00")] = frame
 
     panel = Panel.from_bars(bars, min_participation=0.0)
@@ -309,9 +325,7 @@ def test_panel_scrubs_multi_bar_excursions():
     """
     bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
     frame = bars[Symbol("S00")].copy()
-    for offset in range(3):  # a three-bar excursion, then back to the old level
-        for column in ("open", "high", "low", "close"):
-            frame.iloc[100 + offset, frame.columns.get_loc(column)] /= 1000.0
+    scale(frame, slice(100, 103), 1 / 1000.0)  # excursion, then back to the old level
     bars[Symbol("S00")] = frame
 
     panel = Panel.from_bars(bars, min_participation=0.0)
@@ -347,12 +361,9 @@ def test_panel_keeps_only_the_dominant_side_of_a_recycled_ticker():
     """
     bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k) for k in range(6)}
     frame = bars[Symbol("S00")].copy()
-    for column in ("open", "high", "low", "close"):
-        col = frame.columns.get_loc(column)
-        frame.iloc[100:, col] /= 800.0  # the ticker is reused, 100x cheaper
-    vol = frame.columns.get_loc("volume")
-    frame.iloc[:100, vol] = 5_000_000.0  # the real company, few bars, heavy volume
-    frame.iloc[100:, vol] = 100.0  # the penny stock, many bars, no volume
+    scale(frame, slice(100, None), 1 / 800.0)  # the ticker is reused, far cheaper
+    frame.loc[frame.index[:100], "volume"] = 5_000_000.0  # real company, few bars, heavy
+    frame.loc[frame.index[100:], "volume"] = 100.0  # penny stock, many bars, no volume
     bars[Symbol("S00")] = frame
 
     panel = Panel.from_bars(bars, min_participation=0.0)
@@ -368,9 +379,7 @@ def test_panel_scrubs_leading_garbage_bars():
     them."""
     bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
     frame = bars[Symbol("S00")].copy()
-    for column in ("open", "high", "low", "close"):
-        col = frame.columns.get_loc(column)
-        frame.iloc[:3, col] *= 1000.0
+    scale(frame, slice(None, 3), 1000.0)
     bars[Symbol("S00")] = frame
 
     panel = Panel.from_bars(bars, min_participation=0.0)
@@ -387,10 +396,8 @@ def test_a_short_corrupt_segment_cannot_outweigh_a_long_real_one():
     """
     bars = {Symbol(f"S{k:02d}"): random_walk_bars(300, seed=k) for k in range(6)}
     frame = bars[Symbol("S00")].copy()
-    for column in ("open", "high", "low", "close"):
-        col = frame.columns.get_loc(column)
-        frame.iloc[:4, col] *= 1000.0  # short, corrupt, and hugely "valuable"
-    frame.iloc[:4, frame.columns.get_loc("volume")] *= 100.0
+    scale(frame, slice(None, 4), 1000.0)  # short, corrupt, and hugely "valuable"
+    scale(frame, slice(None, 4), 100.0, ("volume",))
     bars[Symbol("S00")] = frame
 
     panel = Panel.from_bars(bars, min_participation=0.0)
@@ -407,9 +414,7 @@ def test_recycled_ticker_is_caught_even_when_the_new_security_trades_rarely():
     """
     bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k) for k in range(6)}
     frame = bars[Symbol("S00")].copy()
-    for column in ("open", "high", "low", "close"):
-        col = frame.columns.get_loc(column)
-        frame.iloc[200:, col] /= 50.0
+    scale(frame, slice(200, None), 1 / 50.0)
     # the recycled security barely trades: keep one bar in five
     keep = np.zeros(len(frame), dtype=bool)
     keep[:200] = True
@@ -445,9 +450,7 @@ def test_a_genuine_sustained_move_is_not_scrubbed():
     """The scrubber must not delete real 5x moves, only ones that are undone."""
     bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
     frame = bars[Symbol("S00")].copy()
-    for column in ("open", "high", "low", "close"):
-        col = frame.columns.get_loc(column)
-        frame.iloc[100:, col] *= 10.0  # steps up and stays there
+    scale(frame, slice(100, None), 10.0)  # steps up and stays there
     bars[Symbol("S00")] = frame
 
     panel = Panel.from_bars(bars, min_participation=0.0)
@@ -719,17 +722,29 @@ def test_per_share_commission_is_charged_on_real_shares():
     )  # same prices, no factor -> units are billed as if they were shares
 
     # No commission floor, so the ratio reflects the per-share rate alone.
-    fees = {"commission_per_share": 0.005, "min_commission": 0.0, "slippage_rate": 0.0}
-    real = run_portfolio(panel, MomentumRanker(), warmup=100, **fees)
-    inflated = run_portfolio(unaware, MomentumRanker(), warmup=100, **fees)
+    real = run_portfolio(
+        panel,
+        MomentumRanker(),
+        warmup=100,
+        commission_per_share=0.005,
+        min_commission=0.0,
+        slippage_rate=0.0,
+    )
+    inflated = run_portfolio(
+        unaware,
+        MomentumRanker(),
+        warmup=100,
+        commission_per_share=0.005,
+        min_commission=0.0,
+        slippage_rate=0.0,
+    )
 
     assert real.total_costs < inflated.total_costs
     # A band, not a point: charging different costs changes what the portfolio
     # can afford and so which positions it takes, exactly as in
     # test_costs_make_the_noise_case_lose_on_average.
     assert inflated.total_costs / real.total_costs == pytest.approx(1 / 0.03, rel=0.15), (
-        f"expected a 1/0.03 overcharge, got "
-        f"{inflated.total_costs / real.total_costs:.1f}x"
+        f"expected a 1/0.03 overcharge, got {inflated.total_costs / real.total_costs:.1f}x"
     )
 
 
@@ -741,9 +756,7 @@ def test_regime_filter_blocks_entries_when_the_index_is_below_its_average():
     """
     bars = {Symbol(f"S{k:02d}"): random_walk_bars(500, seed=k, drift=0.0004) for k in range(12)}
     panel = Panel.from_bars(bars, min_participation=0.0)
-    falling = pd.Series(
-        100.0 * 0.999 ** np.arange(panel.n_bars), index=panel.index, name="close"
-    )
+    falling = pd.Series(100.0 * 0.999 ** np.arange(panel.n_bars), index=panel.index, name="close")
 
     system = LongTrendHighMomentum(min_dollar_volume=0.0, min_price=0.0)
     system.prepare(panel, falling)
