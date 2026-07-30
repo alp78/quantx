@@ -3,6 +3,7 @@
 Idempotent by design: re-running an ingest must be free of consequence.
 """
 
+from quant.data.eodhd_provider import EODHDProvider
 from quant.data.ingest import IngestResult, ingest, ingest_many
 from quant.data.provider import DataProvider, FetchResult
 from quant.data.quality import (
@@ -19,6 +20,7 @@ __all__ = [
     "BarStore",
     "DataProvider",
     "DataQualityError",
+    "EODHDProvider",
     "FetchResult",
     "IngestResult",
     "QualityIssue",

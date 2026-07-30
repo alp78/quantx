@@ -1,0 +1,286 @@
+"""EODHD provider tests.
+
+The adjustment maths is tested against hand-built payloads rather than the live
+API — those must run in CI, offline and deterministically. Tests marked
+``network`` hit the real demo endpoint and are excluded from CI.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import httpx
+import pandas as pd
+import pytest
+
+from quant.data.eodhd_provider import DEMO_SYMBOLS, EODHDProvider
+from quant.data.provider import DataProvider
+from quant.data.quality import check_result
+from quant.types import Symbol, Timeframe
+
+SYM = Symbol("AAPL.US")
+SINCE = datetime(2024, 1, 1, tzinfo=UTC)
+UNTIL = datetime(2024, 1, 10, tzinfo=UTC)
+
+
+def _payload(rows: list[dict[str, float | str]]) -> list[dict[str, float | str]]:
+    return rows
+
+
+def _provider(rows: list[dict[str, float | str]], *, adjust: bool = True) -> EODHDProvider:
+    """Provider wired to a stubbed transport returning ``rows``."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=rows)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return EODHDProvider("test-token", adjust=adjust, client=client)
+
+
+# -- adjustment: the part that matters --------------------------------------
+
+
+def test_ohlc_is_scaled_consistently_by_the_adjustment_factor():
+    """All four prices must be scaled, not just the close.
+
+    Using adjusted_close as the close while leaving open/high/low raw produces
+    bars where high and low do not bracket the close — every one would be
+    rejected by the quality suite, and rightly so.
+    """
+    rows = _payload(
+        [
+            {
+                "date": "2024-01-02",
+                "open": 100.0,
+                "high": 110.0,
+                "low": 90.0,
+                "close": 100.0,
+                "adjusted_close": 50.0,  # factor of 0.5, e.g. a 2:1 split
+                "volume": 1_000.0,
+            }
+        ]
+    )
+    bars = _provider(rows).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL).bars
+    row = bars.iloc[0]
+
+    assert row["close"] == pytest.approx(50.0)
+    assert row["open"] == pytest.approx(50.0)
+    assert row["high"] == pytest.approx(55.0)
+    assert row["low"] == pytest.approx(45.0)
+    # and the bar is internally consistent
+    assert row["low"] <= min(row["open"], row["close"])
+    assert row["high"] >= max(row["open"], row["close"])
+
+
+def test_volume_is_left_unadjusted():
+    """adjusted_close folds in dividends too, so reusing it over-adjusts volume.
+
+    Leaving it raw also keeps price*volume equal to true historical dollar volume.
+    """
+    rows = _payload(
+        [
+            {
+                "date": "2024-01-02",
+                "open": 100.0,
+                "high": 110.0,
+                "low": 90.0,
+                "close": 100.0,
+                "adjusted_close": 50.0,
+                "volume": 1_000.0,
+            }
+        ]
+    )
+    bars = _provider(rows).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL).bars
+    assert bars.iloc[0]["volume"] == pytest.approx(1_000.0)
+
+
+def test_adjust_false_returns_raw_prices():
+    rows = _payload(
+        [
+            {
+                "date": "2024-01-02",
+                "open": 100.0,
+                "high": 110.0,
+                "low": 90.0,
+                "close": 100.0,
+                "adjusted_close": 50.0,
+                "volume": 1_000.0,
+            }
+        ]
+    )
+    bars = _provider(rows, adjust=False).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL).bars
+    assert bars.iloc[0]["close"] == pytest.approx(100.0)
+    assert bars.iloc[0]["high"] == pytest.approx(110.0)
+
+
+def test_zero_close_does_not_produce_nan():
+    """A malformed bar must degrade to unadjusted, not poison the frame."""
+    rows = _payload(
+        [
+            {
+                "date": "2024-01-02",
+                "open": 100.0,
+                "high": 110.0,
+                "low": 90.0,
+                "close": 0.0,
+                "adjusted_close": 50.0,
+                "volume": 1_000.0,
+            }
+        ]
+    )
+    bars = _provider(rows).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL).bars
+    assert bars.notna().all().all()
+
+
+def test_missing_adjusted_close_falls_back_to_raw():
+    rows = _payload(
+        [
+            {
+                "date": "2024-01-02",
+                "open": 100.0,
+                "high": 110.0,
+                "low": 90.0,
+                "close": 100.0,
+                "volume": 1_000.0,
+            }
+        ]
+    )
+    bars = _provider(rows).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL).bars
+    assert bars.iloc[0]["close"] == pytest.approx(100.0)
+
+
+# -- shape and protocol -----------------------------------------------------
+
+
+def test_frame_matches_the_canonical_schema():
+    rows = _payload(
+        [
+            {
+                "date": "2024-01-03",
+                "open": 2.0,
+                "high": 3.0,
+                "low": 1.0,
+                "close": 2.0,
+                "adjusted_close": 2.0,
+                "volume": 10.0,
+            },
+            {
+                "date": "2024-01-02",
+                "open": 1.0,
+                "high": 2.0,
+                "low": 0.5,
+                "close": 1.0,
+                "adjusted_close": 1.0,
+                "volume": 10.0,
+            },
+        ]
+    )
+    bars = _provider(rows).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL).bars
+
+    assert list(bars.columns) == ["open", "high", "low", "close", "volume"]
+    assert bars.index.name == "timestamp"
+    assert str(pd.DatetimeIndex(bars.index).tz) == "UTC"
+    assert bars.index.is_monotonic_increasing, "rows must be sorted, API order is not"
+
+
+def test_result_passes_the_quality_suite():
+    """Equities are session-based, so gaps are weekends — not missing data."""
+    rows = _payload(
+        [
+            {
+                "date": f"2024-01-0{d}",
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.0,
+                "adjusted_close": 100.0,
+                "volume": 1_000.0,
+            }
+            for d in range(2, 6)
+        ]
+    )
+    result = _provider(rows).fetch_ohlcv(
+        SYM, Timeframe.D1, datetime(2024, 1, 2, tzinfo=UTC), datetime(2024, 1, 5, tzinfo=UTC)
+    )
+    report = check_result(result, expect_continuous=False)
+    assert report.ok, str(report)
+
+
+def test_empty_response_gives_an_empty_frame():
+    result = _provider([]).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL)
+    assert result.is_empty
+    assert list(result.bars.columns) == ["open", "high", "low", "close", "volume"]
+
+
+# -- errors -----------------------------------------------------------------
+
+
+def test_intraday_timeframe_is_rejected_clearly():
+    with pytest.raises(ValueError, match="/eod endpoint serves"):
+        _provider([]).fetch_ohlcv(SYM, Timeframe.H1, SINCE, UNTIL)
+
+
+def test_naive_datetime_rejected():
+    with pytest.raises(ValueError, match="timezone-aware"):
+        _provider([]).fetch_ohlcv(SYM, Timeframe.D1, datetime(2024, 1, 1), UNTIL)  # noqa: DTZ001
+
+
+def test_reversed_window_rejected():
+    with pytest.raises(ValueError, match="is after"):
+        _provider([]).fetch_ohlcv(SYM, Timeframe.D1, UNTIL, SINCE)
+
+
+def test_empty_token_rejected():
+    with pytest.raises(ValueError, match="must not be empty"):
+        EODHDProvider("")
+
+
+def test_demo_token_rejects_unavailable_symbols():
+    """Fail before spending a call, with the list of what does work."""
+    provider = EODHDProvider("demo")
+    with pytest.raises(ValueError, match="not available on the demo token"):
+        provider.fetch_ohlcv(Symbol("MSFT.US"), Timeframe.D1, SINCE, UNTIL)
+
+
+def test_rate_limit_message_points_at_the_demo_token():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429)
+
+    provider = EODHDProvider("k", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(RuntimeError, match="demo"):
+        provider.fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL)
+
+
+def test_bad_token_message_points_at_dotenv():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401)
+
+    provider = EODHDProvider("bad", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(PermissionError, match="EODHD_API_KEY"):
+        provider.fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL)
+
+
+def test_satisfies_the_dataprovider_protocol():
+    assert isinstance(EODHDProvider("demo"), DataProvider)
+
+
+def test_demo_symbols_listed_without_a_call():
+    assert EODHDProvider("demo").list_symbols() == sorted(Symbol(s) for s in DEMO_SYMBOLS)
+
+
+# -- live, excluded from CI -------------------------------------------------
+
+
+@pytest.mark.network
+def test_live_demo_token_returns_adjusted_history():
+    """Real call against the demo token. Costs nothing and needs no account."""
+    with EODHDProvider("demo") as provider:
+        result = provider.fetch_ohlcv(
+            SYM, Timeframe.D1, datetime(1995, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)
+        )
+
+    assert len(result.bars) > 7_000
+    assert check_result(result, expect_continuous=False).ok
+    # The 1995 adjusted close is ~135x below the raw close, so an unadjusted
+    # series would show a phantom collapse across every split.
+    assert result.bars["close"].iloc[0] < 1.0
