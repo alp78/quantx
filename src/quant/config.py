@@ -36,6 +36,18 @@ class Settings(BaseSettings):
 
     data_dir: Path = Path("data")
 
+    #: Live trading state: the order journal and any broker's own record. Kept
+    #: apart from ``data_dir`` because it is the one directory that cannot be
+    #: regenerated — delete it and the process no longer knows what it has done.
+    #: Gitignored, and backed up separately from the (re-downloadable) bars.
+    state_dir: Path = Path("state")
+
+    #: Telegram digest. Optional: with either unset, notifications are skipped
+    #: and logged, never fatal. A missing notification is an annoyance; an
+    #: exception out of a notifier is a position that stayed open.
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: str | None = None
+
     #: Hard stop, checked before every order submission (standing rule 4).
     kill_switch_max_drawdown_pct: float = Field(default=10.0, gt=0, le=100)
 

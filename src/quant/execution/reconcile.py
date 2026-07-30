@@ -1,0 +1,168 @@
+"""Reconciliation.
+
+Runs before anything else, every start, without exception. Its job is to make
+the journal agree with the venue, and its guiding assumption is that **the venue
+is authoritative and this process is not.** Local state is a cache that may have
+died at any instant; the venue holds the money.
+
+The dangerous row is an ``INTENT`` or ``UNKNOWN``: the process wrote down what
+it meant to do and then stopped knowing what happened. There are exactly two
+truths and they are distinguished by asking, never by guessing:
+
+* the venue has the ``client_order_id`` — it landed. Adopt the venue's view.
+* the venue does not — it never landed. Return it to ``INTENT`` for the cycle
+  to place normally, or leave it for a human if it is too old to be safe.
+
+**Resubmitting is not this module's job.** Reconciliation only establishes what
+is true. The decision to act on a stale intent belongs to the cycle, which knows
+whether the signal still holds — a two-day-old intent to buy a stock that has
+since dropped 20% must not be executed just because it was written down.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from loguru import logger
+
+from quant.execution.broker import Broker
+from quant.execution.journal import OrderJournal
+from quant.execution.state import OrderRecord, OrderState
+from quant.types import ClientOrderId, Position, Symbol
+
+__all__ = ["STALE_INTENT_AGE", "ReconciliationReport", "reconcile"]
+
+#: An intent older than this is not resubmitted automatically. A signal computed
+#: on Monday's close is not a reason to trade on Wednesday, and the most common
+#: cause of a multi-day-old intent is an outage that also needs a human.
+STALE_INTENT_AGE = timedelta(hours=36)
+
+
+@dataclass(slots=True)
+class ReconciliationReport:
+    adopted: list[ClientOrderId] = field(default_factory=list)
+    """Landed at the venue after all; the journal now reflects the venue."""
+
+    never_sent: list[ClientOrderId] = field(default_factory=list)
+    """Confirmed absent at the venue; safe for the cycle to place."""
+
+    stale: list[ClientOrderId] = field(default_factory=list)
+    """Confirmed absent but too old to act on. Needs a human."""
+
+    drift: dict[Symbol, tuple[str, str]] = field(default_factory=dict)
+    """Positions the venue reports that the journal does not explain."""
+
+    @property
+    def ok(self) -> bool:
+        return not self.stale and not self.drift
+
+    def __str__(self) -> str:
+        return (
+            f"{len(self.adopted)} adopted, {len(self.never_sent)} never sent, "
+            f"{len(self.stale)} stale, {len(self.drift)} position(s) drifting"
+        )
+
+
+def reconcile(
+    journal: OrderJournal,
+    broker: Broker,
+    *,
+    now: datetime | None = None,
+    stale_after: timedelta = STALE_INTENT_AGE,
+) -> ReconciliationReport:
+    """Make the journal agree with the venue. Call before every cycle."""
+    moment = now or datetime.now(UTC)
+    report = ReconciliationReport()
+
+    for record in journal.unresolved():
+        _resolve(journal, broker, record, report, now=moment, stale_after=stale_after)
+
+    _check_positions(journal, broker, report)
+
+    level = logger.info if report.ok else logger.warning
+    level("reconciliation: {}", report)
+    return report
+
+
+def _resolve(
+    journal: OrderJournal,
+    broker: Broker,
+    record: OrderRecord,
+    report: ReconciliationReport,
+    *,
+    now: datetime,
+    stale_after: timedelta,
+) -> None:
+    venue_id = broker.get_order_id(record.client_order_id)
+
+    if venue_id is not None:
+        # It landed. Whatever this process believed, the venue has it.
+        if record.state is OrderState.INTENT or record.state is OrderState.UNKNOWN:
+            journal.update(
+                record.client_order_id,
+                OrderState.SUBMITTED,
+                broker_order_id=venue_id,
+                reason="adopted from venue during reconciliation",
+            )
+            report.adopted.append(record.client_order_id)
+            logger.warning(
+                "{} was {} locally but exists at the venue as {} — adopted",
+                record.client_order_id,
+                record.state.value,
+                venue_id,
+            )
+        return
+
+    # Absent at the venue. Only now is it safe to say it never went.
+    if now - record.created_at > stale_after:
+        journal.update(
+            record.client_order_id,
+            OrderState.CANCELLED,
+            reason=f"stale: {record.state.value} since {record.created_at.isoformat()}",
+        )
+        report.stale.append(record.client_order_id)
+        logger.error(
+            "{} sat in {} since {} and never reached the venue — cancelled, needs review",
+            record.client_order_id,
+            record.state.value,
+            record.created_at.isoformat(),
+        )
+        return
+
+    if record.state is not OrderState.INTENT:
+        journal.update(
+            record.client_order_id,
+            OrderState.INTENT,
+            reason="confirmed absent at the venue",
+        )
+    report.never_sent.append(record.client_order_id)
+
+
+def _check_positions(journal: OrderJournal, broker: Broker, report: ReconciliationReport) -> None:
+    """Compare venue positions against what the journal's fills imply.
+
+    A mismatch means something moved the account that this process did not do:
+    a manual trade, a liquidation, a fill the journal never saw. It is reported
+    rather than corrected — automatically trading to close a gap you do not
+    understand is how a bug becomes a loss.
+    """
+    positions: dict[Symbol, Position] = broker.get_positions()
+    journalled = journal.net_quantity()
+
+    for symbol, position in positions.items():
+        expected = journalled.get(symbol)
+        if expected != position.quantity:
+            report.drift[symbol] = (
+                "none" if expected is None else str(expected),
+                str(position.quantity),
+            )
+
+    for symbol, quantity in journalled.items():
+        if symbol not in positions:
+            report.drift[symbol] = (str(quantity), "none")
+
+    for symbol, (expected, actual) in report.drift.items():
+        logger.warning(
+            "position drift on {}: journal says {}, venue says {}", symbol, expected, actual
+        )

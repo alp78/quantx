@@ -1,0 +1,207 @@
+# Runbook
+
+What to do when something is wrong. Written to be followed at 3am by someone who
+is tired and does not remember how any of this works.
+
+**The order of these sections is the order to do them in.** Do not skip to
+diagnosis. Stop the bleeding, then find out why.
+
+---
+
+## 0. The one thing to remember
+
+> **The venue is the truth. This process is a cache.**
+
+Every recovery procedure below is a way of asking the venue what is real and
+making local state agree. When the two disagree, the venue wins — it has the
+money.
+
+---
+
+## 1. Stop the bleeding
+
+### Something is wrong and I do not know what
+
+```bash
+cd ~/quant
+.quant/bin/python scripts/flatten.py --dry-run    # look first
+.quant/bin/python scripts/flatten.py --confirm    # then close everything
+```
+
+`flatten.py` asks the **venue** what is open and closes it. It does not consult
+the strategy or the journal's opinion of what should be held, so it still works
+when those are the thing that is broken.
+
+Exit code `0` means flat. **Non-zero means something is still open** — the
+symbols are named in the output, and they must be closed by hand at the venue's
+own web interface.
+
+### Stop it trading again
+
+```bash
+systemctl --user stop quant.timer      # stops future cycles
+systemctl --user status quant.timer    # confirm it is dead
+```
+
+Stopping the *timer* is what matters. Stopping only the service lets the timer
+start it again at the next tick.
+
+---
+
+## 2. Find out what happened
+
+```bash
+.quant/bin/python scripts/status.py
+```
+
+Read it in this order:
+
+| Line | Means |
+|---|---|
+| `DRIFT <symbol>: journal X, venue Y` | Something moved the account that this process did not do. **Investigate before trading again.** |
+| `STALE <id>` | An order sat unsent for more than 36 hours. The signal is old; decide by hand whether it still applies. |
+| `orders awaiting resolution` | Non-empty after a clean run is abnormal. |
+| `cycles that never finished` | The process died mid-cycle. Normally harmless — see §3. |
+
+Logs:
+
+```bash
+journalctl --user -u quant.service -n 200 --no-pager
+```
+
+Every decision is logged, **including the ones that did not fire**. If you are
+asking "why didn't it buy?", search for `decision skipped`.
+
+---
+
+## 3. The process died mid-cycle
+
+**This is designed for and needs no intervention.** Run a cycle again — normally
+by just letting the timer fire, or by hand:
+
+```bash
+.quant/bin/python scripts/status.py    # confirm state first
+systemctl --user start quant.service
+```
+
+Reconciliation runs before anything else and resolves every unfinished order by
+asking the venue:
+
+* venue **has** the order → the journal adopts it. Nothing is re-sent.
+* venue **does not** have it → it is placed normally, once.
+
+The `client_order_id` is derived from the decision, not generated at submission,
+so a replayed cycle computes the same id and both the journal and the venue
+reject the duplicate. This is covered by `tests/test_recovery.py`, which kills a
+real process with `SIGKILL` at both dangerous instants.
+
+**Do not** delete the journal to "start clean". It is the only record of what
+was sent. Deleting it converts a recoverable situation into an unrecoverable
+one.
+
+---
+
+## 4. Specific failures
+
+### Position drift
+
+The venue holds something the journal cannot explain. Causes, in order of
+likelihood: a manual trade, a venue-side liquidation, a fill that arrived after
+the last `collect_fills`, or a genuine bug.
+
+**Do not** trade to close the gap automatically. Establish the cause first —
+`status.py` names the symbol and both quantities, and the venue's own trade
+history is authoritative for the "when".
+
+**Known limitation:** drift is reported by comparing the venue against the sum
+of the journal's own fills, so once a position exists that the journal never
+saw, the discrepancy is reported *forever* — including after the position is
+closed, when it inverts (`journal says -10, venue says none`). Observed during
+the rehearsal below. There is no "acknowledge" mechanism yet. Until there is,
+the workaround is to note the baseline by hand; do not silence the warning by
+deleting the journal.
+
+### An order is stuck in `UNKNOWN`
+
+The submission neither succeeded nor was rejected — a timeout or a dropped
+connection. The venue may or may not have it. Reconciliation asks on the next
+cycle and resolves it. If it is still `UNKNOWN` after a cycle, the venue is
+unreachable; treat that as an outage (§5).
+
+### The kill switch has tripped
+
+`status.py` prints the state. `FLATTEN` means the next cycle will close
+everything by itself — that is the design, not a fault. Do not restart it with
+wider thresholds to "let it recover". The threshold was set when you were calm.
+
+### Data looks wrong
+
+Bars are re-downloadable; the journal is not. Safe to do:
+
+```bash
+mv data/parquet/eodhd data/parquet/eodhd.suspect
+.quant/bin/python scripts/build_universe.py
+```
+
+Never do this to `state/`.
+
+---
+
+## 5. Outage
+
+If the venue is unreachable, the correct behaviour is to **do nothing**. Missing
+a day of a system that holds for months costs almost nothing; trading on stale
+prices or resubmitting into an unknown state costs a lot.
+
+```bash
+systemctl --user stop quant.timer
+```
+
+Restart the timer when the venue is confirmed healthy. Reconciliation on the
+next cycle handles whatever accumulated.
+
+---
+
+## 6. Backups
+
+`state/` is the only irreplaceable directory. `data/` can be re-downloaded and
+the code is in git.
+
+```bash
+sqlite3 state/orders.sqlite ".backup 'state/orders.backup.sqlite'"
+```
+
+Use `.backup`, not `cp` — copying a SQLite file while it is being written can
+capture a torn page. This is safe to run while the system is live.
+
+---
+
+## 7. Rehearsal log
+
+The plan requires this runbook to be **rehearsed**, not merely written.
+
+Rehearse against a scratch directory, never live state:
+
+```bash
+.quant/bin/python scripts/status.py  --state-dir /tmp/rehearse
+.quant/bin/python scripts/flatten.py --state-dir /tmp/rehearse --dry-run
+```
+
+| Date | Rehearsed | Result |
+|---|---|---|
+| 2026-07-30 | §1 flatten, dry-run then confirm, 3-position book | **Passed.** All three closed; venue showed 6 fills (3 open + 3 close); second `--confirm` reported "nothing open" rather than double-selling |
+| 2026-07-30 | §3 kill mid-cycle and recover | **Passed.** Automated as `tests/test_recovery.py` — real `SIGKILL` at both dangerous instants, exactly one fill after recovery |
+| 2026-07-30 | §2 status against an account holding positions the journal never saw | **Passed.** All three reported as drift, exit code 1, positions untouched |
+| 2026-07-30 | §2 status after flattening that account | **Passed, with the limitation above** — drift inverted to `journal -10, venue none` and persists |
+
+Two defects were found by rehearsing rather than by writing:
+
+1. The scripts read the default state directory and ignored the environment,
+   so a rehearsal would have operated on live state. `--state-dir` was added.
+2. Drift, once created, is permanent (see §4).
+
+**Not yet rehearsed** (needs a live venue, so deferred until one exists):
+
+- §5 outage handling against a venue that is genuinely unreachable
+- §4 an order that genuinely stays `UNKNOWN` across cycles
+- §1 flatten against a venue that rejects a close order

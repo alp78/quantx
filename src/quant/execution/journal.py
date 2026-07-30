@@ -1,0 +1,367 @@
+"""Durable order journal.
+
+**The one guarantee: an intent is on disk and fsynced before the order is
+sent.** Everything about crash recovery follows from that. If the process dies
+at the worst possible moment — between deciding to buy and learning whether the
+venue got it — the row is already there, and reconciliation can ask the venue
+what actually happened.
+
+SQLite rather than a file of JSON lines because the guarantee needed is
+*atomic commit*, not *append*. A half-written JSON line after a power cut is
+indistinguishable from a truncated one, and the recovery path is then parsing
+heuristics. ``synchronous=FULL`` costs a few milliseconds per cycle, which is
+irrelevant for a system that trades daily bars and is the entire point.
+
+Decimals are stored as TEXT. Money through a float is a silent rounding error
+that only shows up in reconciliation, as a position that is off by 1e-9 and
+never reconciles.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from decimal import Decimal
+from hashlib import blake2b
+from pathlib import Path
+
+from loguru import logger
+
+from quant.execution.state import OrderRecord, OrderState
+from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, OrderType, Symbol
+
+__all__ = ["OrderJournal"]
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS orders (
+    client_order_id TEXT PRIMARY KEY,
+    cycle_id        TEXT NOT NULL,
+    symbol          TEXT NOT NULL,
+    side            TEXT NOT NULL,
+    quantity        TEXT NOT NULL,
+    order_type      TEXT NOT NULL,
+    limit_price     TEXT,
+    state           TEXT NOT NULL,
+    broker_order_id TEXT,
+    filled_quantity TEXT NOT NULL DEFAULT '0',
+    avg_fill_price  TEXT,
+    reason          TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orders_state ON orders (state);
+CREATE INDEX IF NOT EXISTS orders_cycle ON orders (cycle_id);
+
+CREATE TABLE IF NOT EXISTS cycles (
+    cycle_id   TEXT PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    ended_at   TEXT,
+    outcome    TEXT NOT NULL DEFAULT 'running'
+);
+
+-- Fills are facts and an order's filled quantity is derived from them. Storing
+-- the quantity directly and incrementing it looks simpler and is wrong: venues
+-- return the same fill from every `get_fills(since)` call, so each cycle would
+-- add it again. Found by the recovery gate as "filled 20 exceeds ordered 10".
+CREATE TABLE IF NOT EXISTS fills (
+    fill_key        TEXT PRIMARY KEY,
+    client_order_id TEXT NOT NULL,
+    quantity        TEXT NOT NULL,
+    price           TEXT NOT NULL,
+    fee             TEXT NOT NULL,
+    timestamp       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS fills_order ON fills (client_order_id);
+"""
+
+
+def _decimal(value: str | None) -> Decimal | None:
+    return None if value is None else Decimal(value)
+
+
+class OrderJournal:
+    """Every order this process has ever intended, and what became of it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(_SCHEMA)
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, isolation_level=None, timeout=30.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            # WAL survives a killed process; FULL makes the commit itself durable
+            # against power loss. Both are required for the guarantee above.
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            yield conn
+        finally:
+            conn.close()
+
+    # -- writing ----------------------------------------------------------
+
+    def record_intent(self, order: Order, cycle_id: str, *, reason: str = "") -> OrderRecord:
+        """Write the intent to disk **before** the order is sent.
+
+        Returns the existing row unchanged if this ``client_order_id`` has been
+        seen, which is what makes a replayed cycle a no-op rather than a second
+        order. Terms are compared: reusing an id for a different order is a bug
+        in id derivation and must be loud.
+        """
+        existing = self.get(order.client_order_id)
+        if existing is not None:
+            if (
+                existing.symbol != order.symbol
+                or existing.side != order.side
+                or existing.quantity != order.quantity
+            ):
+                raise ValueError(
+                    f"{order.client_order_id} already journalled as "
+                    f"{existing.side} {existing.quantity} {existing.symbol}, "
+                    f"now asked for {order.side} {order.quantity} {order.symbol}"
+                )
+            logger.debug("intent {} already journalled, replaying", order.client_order_id)
+            return existing
+
+        now = datetime.now(UTC)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO orders (client_order_id, cycle_id, symbol, side, quantity, "
+                "order_type, limit_price, state, reason, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(order.client_order_id),
+                    cycle_id,
+                    str(order.symbol),
+                    order.side.value,
+                    str(order.quantity),
+                    order.order_type.value,
+                    None if order.limit_price is None else str(order.limit_price),
+                    OrderState.INTENT.value,
+                    reason,
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+        record = self.get(order.client_order_id)
+        assert record is not None
+        return record
+
+    def update(
+        self,
+        client_order_id: ClientOrderId,
+        state: OrderState,
+        *,
+        broker_order_id: OrderId | None = None,
+        filled_quantity: Decimal | None = None,
+        avg_fill_price: Decimal | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Advance an order. Only the fields supplied are touched."""
+        sets = ["state = ?", "updated_at = ?"]
+        args: list[object] = [state.value, datetime.now(UTC).isoformat()]
+        for column, value in (
+            ("broker_order_id", None if broker_order_id is None else str(broker_order_id)),
+            ("filled_quantity", None if filled_quantity is None else str(filled_quantity)),
+            ("avg_fill_price", None if avg_fill_price is None else str(avg_fill_price)),
+            ("reason", reason),
+        ):
+            if value is not None:
+                sets.append(f"{column} = ?")
+                args.append(value)
+        args.append(str(client_order_id))
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE orders SET {', '.join(sets)} WHERE client_order_id = ?", args
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(f"no journalled order {client_order_id}")
+
+    def record_fill(self, fill: Fill) -> bool:
+        """Apply a fill once. True if it was new, False if already seen.
+
+        Venues re-report fills on every query, so this has to be idempotent on
+        the fill's identity rather than on when it was fetched. The order's
+        filled quantity and average price are recomputed from the stored fills,
+        never incremented in place.
+        """
+        record = self.get(fill.client_order_id)
+        if record is None:
+            raise KeyError(f"fill for unjournalled order {fill.client_order_id}")
+
+        key = blake2b(
+            "\x1f".join(
+                [
+                    str(fill.client_order_id),
+                    fill.timestamp.isoformat(),
+                    str(fill.quantity),
+                    str(fill.price),
+                ]
+            ).encode("utf-8"),
+            digest_size=16,
+        ).hexdigest()
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO fills "
+                "(fill_key, client_order_id, quantity, price, fee, timestamp) "
+                "VALUES (?,?,?,?,?,?)",
+                (
+                    key,
+                    str(fill.client_order_id),
+                    str(fill.quantity),
+                    str(fill.price),
+                    str(fill.fee),
+                    fill.timestamp.isoformat(),
+                ),
+            )
+            if cursor.rowcount == 0:
+                return False
+
+            rows = conn.execute(
+                "SELECT quantity, price FROM fills WHERE client_order_id = ?",
+                (str(fill.client_order_id),),
+            ).fetchall()
+
+        quantity = sum((Decimal(r["quantity"]) for r in rows), Decimal(0))
+        notional = sum((Decimal(r["quantity"]) * Decimal(r["price"]) for r in rows), Decimal(0))
+        average = notional / quantity if quantity else None
+        state = OrderState.FILLED if quantity >= record.quantity else OrderState.PARTIAL
+
+        self.update(
+            fill.client_order_id,
+            state,
+            filled_quantity=quantity,
+            avg_fill_price=average,
+        )
+        return True
+
+    # -- reading ----------------------------------------------------------
+
+    def get(self, client_order_id: ClientOrderId) -> OrderRecord | None:
+        with (
+            self._connect() as conn,
+            closing(
+                conn.execute(
+                    "SELECT * FROM orders WHERE client_order_id = ?", (str(client_order_id),)
+                )
+            ) as cursor,
+        ):
+            row = cursor.fetchone()
+        return None if row is None else self._to_record(row)
+
+    def unresolved(self) -> list[OrderRecord]:
+        """Orders whose true state lives at the venue rather than here.
+
+        This is the recovery worklist: everything that is not terminal, oldest
+        first, so a restart resolves them in the order they were created.
+        """
+        states = [s.value for s in OrderState if s.needs_reconciliation]
+        placeholders = ",".join("?" * len(states))
+        with (
+            self._connect() as conn,
+            closing(
+                conn.execute(
+                    f"SELECT * FROM orders WHERE state IN ({placeholders}) ORDER BY created_at",
+                    states,
+                )
+            ) as cursor,
+        ):
+            return [self._to_record(r) for r in cursor.fetchall()]
+
+    def filled(self) -> list[OrderRecord]:
+        """Every order that put quantity on the book, wholly or partly.
+
+        Summing these is how the journal's view of the account is derived, which
+        reconciliation compares against the venue's.
+        """
+        with (
+            self._connect() as conn,
+            closing(
+                conn.execute(
+                    "SELECT * FROM orders WHERE state IN (?,?) ORDER BY created_at",
+                    (OrderState.FILLED.value, OrderState.PARTIAL.value),
+                )
+            ) as cursor,
+        ):
+            return [self._to_record(r) for r in cursor.fetchall()]
+
+    def net_quantity(self) -> dict[Symbol, Decimal]:
+        """Signed quantity per symbol implied by every fill on record."""
+        net: dict[Symbol, Decimal] = {}
+        for record in self.filled():
+            signed = record.filled_quantity * record.side.sign
+            net[record.symbol] = net.get(record.symbol, Decimal(0)) + signed
+        return {symbol: quantity for symbol, quantity in net.items() if quantity != 0}
+
+    def for_cycle(self, cycle_id: str) -> list[OrderRecord]:
+        with (
+            self._connect() as conn,
+            closing(
+                conn.execute(
+                    "SELECT * FROM orders WHERE cycle_id = ? ORDER BY created_at", (cycle_id,)
+                )
+            ) as cursor,
+        ):
+            return [self._to_record(r) for r in cursor.fetchall()]
+
+    # -- cycles -----------------------------------------------------------
+
+    def start_cycle(self, cycle_id: str) -> bool:
+        """Mark a cycle as running. False if it has been started before.
+
+        A cycle id that already exists means this is a replay — the same trading
+        day being processed twice — which is safe but worth knowing about.
+        """
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO cycles (cycle_id, started_at) VALUES (?,?)",
+                (cycle_id, datetime.now(UTC).isoformat()),
+            )
+            return cursor.rowcount == 1
+
+    def end_cycle(self, cycle_id: str, outcome: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE cycles SET ended_at = ?, outcome = ? WHERE cycle_id = ?",
+                (datetime.now(UTC).isoformat(), outcome, cycle_id),
+            )
+
+    def unfinished_cycles(self) -> list[str]:
+        with (
+            self._connect() as conn,
+            closing(
+                conn.execute(
+                    "SELECT cycle_id FROM cycles WHERE ended_at IS NULL ORDER BY started_at"
+                )
+            ) as cursor,
+        ):
+            return [row["cycle_id"] for row in cursor.fetchall()]
+
+    # -- mapping ----------------------------------------------------------
+
+    @staticmethod
+    def _to_record(row: sqlite3.Row) -> OrderRecord:
+        broker_id = row["broker_order_id"]
+        return OrderRecord(
+            client_order_id=ClientOrderId(row["client_order_id"]),
+            cycle_id=row["cycle_id"],
+            symbol=Symbol(row["symbol"]),
+            side=OrderSide(row["side"]),
+            quantity=Decimal(row["quantity"]),
+            order_type=OrderType(row["order_type"]),
+            limit_price=_decimal(row["limit_price"]),
+            state=OrderState(row["state"]),
+            broker_order_id=None if broker_id is None else OrderId(broker_id),
+            filled_quantity=Decimal(row["filled_quantity"]),
+            avg_fill_price=_decimal(row["avg_fill_price"]),
+            reason=row["reason"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+        )

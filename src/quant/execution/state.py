@@ -1,0 +1,97 @@
+"""Order lifecycle.
+
+The states exist to answer one question after a crash: **did this order reach
+the venue?** Everything else is bookkeeping.
+
+::
+
+    INTENT ──submit()──> SUBMITTED ──┬──> FILLED
+       │                             ├──> PARTIAL ──> FILLED / CANCELLED
+       │                             ├──> REJECTED
+       │                             └──> CANCELLED
+       │
+       └── crash here ──> UNKNOWN ──(reconcile)──> SUBMITTED / INTENT
+
+``INTENT`` is written to disk **before** the network call and is the whole point
+of the journal. A process killed between writing the intent and receiving a
+response leaves a row saying "I was about to send this", which reconciliation
+can resolve against the venue. Without that row there is no way to distinguish
+"never sent" from "sent, and the reply was lost" — and guessing either way is a
+duplicate position or a missing one.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+
+from quant.types import ClientOrderId, OrderId, OrderSide, OrderType, Symbol
+
+__all__ = ["OrderRecord", "OrderState"]
+
+
+class OrderState(StrEnum):
+    INTENT = "intent"
+    """Journalled, not yet known to have reached the venue."""
+
+    SUBMITTED = "submitted"
+    """The venue acknowledged it and returned an order id."""
+
+    PARTIAL = "partial"
+    FILLED = "filled"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+
+    UNKNOWN = "unknown"
+    """Submission raised something that is not a rejection — a timeout, a
+    dropped connection. The order may or may not exist at the venue, and only
+    the venue can say. Never resubmit from here without asking."""
+
+    @property
+    def is_terminal(self) -> bool:
+        return self in {OrderState.FILLED, OrderState.REJECTED, OrderState.CANCELLED}
+
+    @property
+    def needs_reconciliation(self) -> bool:
+        """States whose true status lives at the venue, not here."""
+        return not self.is_terminal
+
+
+@dataclass(frozen=True, slots=True)
+class OrderRecord:
+    """One row of the journal: an order and everything known about its fate."""
+
+    client_order_id: ClientOrderId
+    cycle_id: str
+    symbol: Symbol
+    side: OrderSide
+    quantity: Decimal
+    order_type: OrderType
+    state: OrderState
+    created_at: datetime
+    updated_at: datetime
+    limit_price: Decimal | None = None
+    broker_order_id: OrderId | None = None
+    filled_quantity: Decimal = Decimal(0)
+    avg_fill_price: Decimal | None = None
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if self.quantity <= 0:
+            raise ValueError(f"quantity must be positive, got {self.quantity}")
+        if self.filled_quantity < 0:
+            raise ValueError(f"filled_quantity must not be negative, got {self.filled_quantity}")
+        if self.filled_quantity > self.quantity:
+            raise ValueError(
+                f"filled {self.filled_quantity} exceeds ordered {self.quantity} "
+                f"for {self.client_order_id}"
+            )
+        for stamp in (self.created_at, self.updated_at):
+            if stamp.tzinfo is None:
+                raise ValueError("timestamps must be timezone-aware")
+
+    @property
+    def remaining(self) -> Decimal:
+        return self.quantity - self.filled_quantity

@@ -46,9 +46,7 @@ UNIVERSE_PATH = Path("data/universe/crypto_usdt.json")
 #: Leveraged tokens and stablecoins are not what a trend system is for: the
 #: first rebalance daily and decay, the second do not trend by design.
 _EXCLUDE_SUFFIXES = ("UP", "DOWN", "BULL", "BEAR")
-_STABLES = frozenset(
-    {"USDC", "BUSD", "TUSD", "DAI", "USDP", "FDUSD", "EUR", "GBP", "AEUR", "USD1"}
-)
+_STABLES = frozenset({"USDC", "BUSD", "TUSD", "DAI", "USDP", "FDUSD", "EUR", "GBP", "AEUR", "USD1"})
 
 
 def _is_tradeable(market: dict[str, object]) -> bool:

@@ -1,14 +1,25 @@
-"""In-memory broker for tests and paper trading.
+"""Simulated broker for tests and paper trading.
 
 Fills immediately at a price you supply, with configurable proportional costs.
 Deliberately pessimistic: slippage always works against you, because a paper
 broker that flatters you is worse than none at all.
+
+**Optionally durable.** Given a ``state_path`` it writes its whole state after
+every mutation, which two things depend on: the plan's two months of paper
+trading, which must survive a restart to mean anything, and the crash-recovery
+gate, which needs a venue that remembers what it accepted after the process that
+sent it has been killed. An in-memory venue would forget in exactly the way a
+real one does not, making the test prove nothing.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 
 from quant.execution.broker import DuplicateOrderError, InsufficientFundsError
 from quant.types import (
@@ -17,6 +28,7 @@ from quant.types import (
     Order,
     OrderId,
     OrderSide,
+    OrderType,
     Position,
     Symbol,
     utcnow,
@@ -35,11 +47,13 @@ class PaperBroker:
         fee_rate: Decimal = Decimal("0.001"),
         slippage_rate: Decimal = Decimal("0.0005"),
         allow_short: bool = False,
+        state_path: Path | None = None,
     ) -> None:
         self._cash = cash
         self._fee_rate = fee_rate
         self._slippage_rate = slippage_rate
         self._allow_short = allow_short
+        self._state_path = None if state_path is None else Path(state_path)
 
         self._positions: dict[Symbol, Position] = {}
         self._prices: dict[Symbol, Decimal] = {}
@@ -47,6 +61,107 @@ class PaperBroker:
         self._orders: dict[ClientOrderId, tuple[Order, OrderId]] = {}
         self._cancelled: set[OrderId] = set()
         self._seq = 0
+
+        if self._state_path is not None and self._state_path.exists():
+            self._load()
+
+    # -- durability --------------------------------------------------------
+
+    def _save(self) -> None:
+        """Atomic replace, so a kill mid-write cannot truncate the file."""
+        if self._state_path is None:
+            return
+        payload = {
+            "cash": str(self._cash),
+            "seq": self._seq,
+            "prices": {str(s): str(p) for s, p in self._prices.items()},
+            "positions": [
+                {"symbol": str(s), "quantity": str(p.quantity), "avg_price": str(p.avg_price)}
+                for s, p in self._positions.items()
+            ],
+            "orders": [
+                {
+                    "client_order_id": str(cid),
+                    "order_id": str(oid),
+                    "symbol": str(o.symbol),
+                    "side": o.side.value,
+                    "quantity": str(o.quantity),
+                    "order_type": o.order_type.value,
+                    "limit_price": None if o.limit_price is None else str(o.limit_price),
+                }
+                for cid, (o, oid) in self._orders.items()
+            ],
+            "fills": [
+                {
+                    "order_id": str(f.order_id),
+                    "client_order_id": str(f.client_order_id),
+                    "symbol": str(f.symbol),
+                    "side": f.side.value,
+                    "quantity": str(f.quantity),
+                    "price": str(f.price),
+                    "fee": str(f.fee),
+                    "timestamp": f.timestamp.isoformat(),
+                }
+                for f in self._fills
+            ],
+            "cancelled": [str(o) for o in self._cancelled],
+        }
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(
+            dir=self._state_path.parent, prefix=self._state_path.name, suffix=".tmp"
+        )
+        try:
+            with os.fdopen(handle, "w") as fh:
+                json.dump(payload, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            Path(temporary).replace(self._state_path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+
+    def _load(self) -> None:
+        assert self._state_path is not None
+        payload = json.loads(self._state_path.read_text())
+        self._cash = Decimal(payload["cash"])
+        self._seq = int(payload["seq"])
+        self._prices = {Symbol(s): Decimal(p) for s, p in payload["prices"].items()}
+        self._positions = {
+            Symbol(p["symbol"]): Position(
+                symbol=Symbol(p["symbol"]),
+                quantity=Decimal(p["quantity"]),
+                avg_price=Decimal(p["avg_price"]),
+            )
+            for p in payload["positions"]
+        }
+        self._orders = {
+            ClientOrderId(o["client_order_id"]): (
+                Order(
+                    symbol=Symbol(o["symbol"]),
+                    side=OrderSide(o["side"]),
+                    quantity=Decimal(o["quantity"]),
+                    client_order_id=ClientOrderId(o["client_order_id"]),
+                    order_type=OrderType(o["order_type"]),
+                    limit_price=None if o["limit_price"] is None else Decimal(o["limit_price"]),
+                ),
+                OrderId(o["order_id"]),
+            )
+            for o in payload["orders"]
+        }
+        self._fills = [
+            Fill(
+                order_id=OrderId(f["order_id"]),
+                client_order_id=ClientOrderId(f["client_order_id"]),
+                symbol=Symbol(f["symbol"]),
+                side=OrderSide(f["side"]),
+                quantity=Decimal(f["quantity"]),
+                price=Decimal(f["price"]),
+                fee=Decimal(f["fee"]),
+                timestamp=datetime.fromisoformat(f["timestamp"]),
+            )
+            for f in payload["fills"]
+        ]
+        self._cancelled = {OrderId(o) for o in payload["cancelled"]}
 
     @property
     def name(self) -> str:
@@ -56,6 +171,7 @@ class PaperBroker:
 
     def set_price(self, symbol: Symbol, price: Decimal) -> None:
         self._prices[symbol] = price
+        self._save()
 
     def _price_of(self, symbol: Symbol) -> Decimal:
         if symbol not in self._prices:
@@ -135,11 +251,16 @@ class PaperBroker:
                 timestamp=utcnow(),
             )
         )
+        # After the fill is recorded, before the caller is told. A kill between
+        # these two lines is the case the recovery gate exists for: the venue
+        # has the order and the caller does not know it.
+        self._save()
         return order_id
 
     def cancel(self, order_id: OrderId) -> None:
         # Fills are immediate here, so there is never anything resting to pull.
         self._cancelled.add(order_id)
+        self._save()
 
     # -- internals ---------------------------------------------------------
 

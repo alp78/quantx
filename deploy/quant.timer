@@ -1,0 +1,20 @@
+[Unit]
+Description=schedule the quant trading cycle
+Documentation=file://%h/quant/docs/RUNBOOK.md
+
+[Timer]
+# 22:15 UTC on weekdays: after the 21:00 UTC US close, with margin for the data
+# vendor to publish the day's bars. Adjust with the venue, not with taste.
+OnCalendar=Mon..Fri 22:15 UTC
+
+# Do not hit the vendor at the same second as every other scheduled job.
+RandomizedDelaySec=300
+
+# Run a missed cycle after downtime. Safe because cycles are idempotent: a
+# replayed cycle_id derives the same order ids and sends nothing twice.
+Persistent=true
+
+Unit=quant.service
+
+[Install]
+WantedBy=timers.target
