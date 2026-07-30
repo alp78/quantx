@@ -30,6 +30,7 @@ divergences in the decisions themselves.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -45,6 +46,7 @@ from quant.research.panel import Panel
 from quant.research.portfolio import run_portfolio
 from quant.research.synthetic import random_walk_bars
 from quant.risk.kill_switch import KillSwitch
+from quant.run_cycle import check_freshness, main, plan_targets
 from quant.strategies.bensdorp import atr_frame
 from quant.strategies.targets import PositionState, StopPolicy
 from quant.types import OrderSide, Symbol
@@ -266,13 +268,14 @@ def test_position_state_round_trips_through_the_journal(panel: Panel, tmp_path: 
         )
     }
 
-    journal.save_positions(original)
-    assert journal.positions() == original
+    calendar = list(panel.index)
+    journal.save_positions(original, calendar=calendar)
+    assert journal.positions(calendar=calendar) == original
 
     # The book is written whole, so a closed position leaves nothing behind to
     # be re-adopted on the next restart.
-    journal.save_positions({})
-    assert journal.positions() == {}
+    journal.save_positions({}, calendar=calendar)
+    assert journal.positions(calendar=calendar) == {}
 
 
 def test_a_closed_position_gets_an_explicit_zero_target(panel: Panel):
@@ -358,3 +361,56 @@ def test_orders_are_idempotent_across_a_replayed_cycle(panel: Panel, tmp_path: P
 
     fills = [f for f in broker.get_fills(broker._fills[0].timestamp) if f.side is OrderSide.BUY]
     assert len(fills) == len(first.submitted)
+
+
+# -- the live entry point ---------------------------------------------------
+
+
+def test_stale_bars_stop_the_cycle(panel: Panel):
+    """The silent failure: a stale bar produces a well-formed wrong signal."""
+    last = panel.index[-1].to_pydatetime()
+
+    check_freshness(panel, now=last + timedelta(days=1))  # fresh enough, no raise
+
+    with pytest.raises(SystemExit, match="stale"):
+        check_freshness(panel, now=last + timedelta(days=30))
+
+
+def test_strategy_and_targets_are_alternatives(tmp_path: Path):
+    """Both would mean two answers to one question, and one silently winning."""
+    targets = tmp_path / "t.json"
+    targets.write_text("{}")
+    with pytest.raises(SystemExit, match="alternatives"):
+        main(["--strategy", "1", "--targets", str(targets), "--state-dir", str(tmp_path)])
+
+
+def test_planning_refuses_when_stop_state_and_venue_disagree(panel: Panel, tmp_path: Path):
+    """Planning from a book the venue does not have would order against ghosts."""
+    strategy = TrendRanker()
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    broker = PaperBroker(cash=Decimal("100000"), fee_rate=Decimal(0), slippage_rate=Decimal(0))
+    for symbol, quote in quotes_at(panel, panel.n_bars - 1, panel.symbols).items():
+        if quote.close > 0:
+            broker.set_price(symbol, Decimal(str(quote.close)))
+
+    symbol = panel.symbols[0]
+    entry = quotes_at(panel, WARMUP, [symbol])[symbol].close
+    journal.save_positions(
+        {
+            symbol: PositionState(
+                symbol=symbol,
+                units=10.0,
+                entry_price=entry,
+                entry_bar=WARMUP,
+                stop=entry * 0.5,
+                high_water=entry,
+            )
+        },
+        calendar=list(panel.index),
+    )
+
+    # The journal thinks a position is open; the venue is flat.
+    with pytest.raises(SystemExit, match="venue holds"):
+        plan_targets(
+            strategy, panel, panel.close[symbol], journal, broker, stop_policy=StopPolicy.RESTING
+        )

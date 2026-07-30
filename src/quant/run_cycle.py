@@ -8,14 +8,16 @@ One cycle, then exit. See :mod:`quant.execution.cycle` for why the ordering
 inside a cycle is what it is, and ``docs/RUNBOOK.md`` for what to do when this
 reports a problem.
 
-**Targets come from a file, not from a strategy — deliberately, for now.** The
-bridge from a strategy to a set of target quantities needs per-position state
-that survives restarts: System 4's stop is a 20% trailing stop measured from
-each position's high-water mark since entry, and that mark is not derivable from
-the bars alone. Until that state is persisted and proven to replay identically
-to a backtest, having this file compute targets would be inventing them. A file
-is honest about where the numbers came from, and makes the whole execution path
-testable today.
+**Targets come from a strategy when one is named, and from a file otherwise.**
+``--strategy 1`` loads the universe, runs the system over it, and turns the
+result into target quantities via :class:`~quant.execution.plan.SystemPlanner` —
+the same decision code the backtest calls, gated by ``tests/test_parity.py``.
+Per-position stop state lives in the journal, because a trailing stop is a
+high-water mark and a process that restarts without it silently resets every
+stop to its initial level.
+
+``--targets`` remains for driving the execution path by hand, which is what
+rehearsals and the recovery drills in ``docs/RUNBOOK.md`` use.
 """
 
 from __future__ import annotations
@@ -23,23 +25,49 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pandas as pd
 from loguru import logger
 
 from quant.config import settings
+from quant.data.bulk import load_universe
+from quant.data.store import BarStore
 from quant.execution.broker import Broker
 from quant.execution.cycle import TradingCycle, target_to_orders
 from quant.execution.journal import OrderJournal
 from quant.execution.paper import PaperBroker
+from quant.execution.plan import SystemPlanner, rules_for
 from quant.execution.reconcile import reconcile
 from quant.notify.telegram import TelegramNotifier, format_digest
+from quant.research.panel import Panel
+from quant.research.portfolio import PortfolioStrategy
 from quant.risk.kill_switch import KillSwitch
-from quant.types import Symbol
+from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quant.strategies.targets import PositionState, StopPolicy
+from quant.types import Symbol, Timeframe
 
-__all__ = ["load_targets", "main"]
+__all__ = ["MAX_BAR_AGE", "STRATEGIES", "load_targets", "main", "plan_targets"]
+
+STRATEGIES: dict[str, type[LongTrendHighMomentum] | type[LongTrendLowVolatility]] = {
+    "1": LongTrendHighMomentum,
+    "4": LongTrendLowVolatility,
+}
+
+#: Refuse to trade on a panel whose last bar is older than this.
+#:
+#: A trend system fed a stale bar does not error — it silently trades
+#: yesterday's signal at today's price, and keeps doing so for as long as the
+#: feed stays broken. Four days covers a long weekend plus a holiday; anything
+#: beyond that is an outage, and RUNBOOK section 5 says the correct response to
+#: an outage is to do nothing.
+MAX_BAR_AGE = timedelta(days=4)
+
+WARMUP = 250
+BENCHMARK = Symbol("SPY.US")
+UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
 
 
 def load_targets(path: Path | None) -> dict[Symbol, Decimal]:
@@ -52,6 +80,79 @@ def load_targets(path: Path | None) -> dict[Symbol, Decimal]:
         return {}
     payload = json.loads(path.read_text())
     return {Symbol(k): Decimal(str(v)) for k, v in payload.items()}
+
+
+def load_panel(store: BarStore, start: datetime) -> tuple[Panel, pd.Series]:
+    """The universe and the benchmark, as of now."""
+    bars: dict[Symbol, pd.DataFrame] = {}
+    for symbol in load_universe(UNIVERSE_PATH):
+        frame = store.read("eodhd", symbol, Timeframe.D1, since=start)
+        if len(frame) >= WARMUP:
+            bars[symbol] = frame
+    if not bars:
+        raise SystemExit("no symbols in the store — run scripts/build_universe.py first")
+
+    benchmark = store.read("eodhd", BENCHMARK, Timeframe.D1, since=start)
+    if benchmark.empty:
+        raise SystemExit(f"{BENCHMARK} is not in the store; the regime filter needs it")
+    return Panel.from_bars(bars), benchmark["close"]
+
+
+def check_freshness(panel: Panel, *, now: datetime, max_age: timedelta = MAX_BAR_AGE) -> None:
+    """Refuse to decide on stale bars.
+
+    The failure this prevents is silent: a strategy handed a week-old bar
+    computes a perfectly well-formed signal from it and trades on the answer.
+    Nothing raises, nothing looks wrong, and the position is taken on last
+    week's prices.
+    """
+    last = panel.index[-1].to_pydatetime()
+    age = now - last
+    if age > max_age:
+        raise SystemExit(
+            f"last bar is {last:%Y-%m-%d}, {age.days} days old (limit {max_age.days}). "
+            "Refusing to trade on stale data — rebuild the store, and treat this "
+            "as an outage until it is fixed (RUNBOOK section 5)."
+        )
+    logger.info("last bar {:%Y-%m-%d}, {} day(s) old", last, age.days)
+
+
+def plan_targets(
+    strategy: PortfolioStrategy,
+    panel: Panel,
+    benchmark: pd.Series,
+    journal: OrderJournal,
+    broker: Broker,
+    *,
+    stop_policy: StopPolicy,
+) -> tuple[dict[Symbol, Decimal], dict[Symbol, PositionState]]:
+    """Run the system over the latest bar and return targets plus new state."""
+    strategy.prepare(panel, benchmark)
+    calendar = list(panel.index)
+    held = journal.positions(calendar=calendar)
+
+    # Position state and the venue must agree about *what* is held before the
+    # planner is allowed to reason about stops. They can disagree after a manual
+    # trade or a liquidation, and planning from a book the venue does not have
+    # would place orders against positions that are not there.
+    venue = {s for s, p in broker.get_positions().items() if p.quantity != 0}
+    if venue != set(held):
+        raise SystemExit(
+            f"stop state covers {sorted(map(str, held))} but the venue holds "
+            f"{sorted(map(str, venue))}. Reconcile by hand before trading "
+            "(RUNBOOK section 4)."
+        )
+
+    planner = SystemPlanner(strategy=strategy, rules=rules_for(strategy), stop_policy=stop_policy)
+    plan = planner.plan(
+        panel,
+        panel.n_bars - 1,
+        held,
+        equity=float(broker.get_equity()),
+        cash=float(broker.get_cash()),
+    )
+    logger.info("planned {}", plan)
+    return plan.targets, plan.positions
 
 
 def build_broker(venue: str, state_dir: Path) -> Broker:
@@ -67,6 +168,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--venue", default="paper")
     parser.add_argument("--state-dir", type=Path, default=settings.state_dir)
     parser.add_argument("--targets", type=Path, default=None)
+    parser.add_argument(
+        "--strategy",
+        choices=sorted(STRATEGIES),
+        default=None,
+        help="compute targets from this system instead of reading --targets. "
+        "Uses the same decision code as the backtest; see quant.execution.plan.",
+    )
+    parser.add_argument(
+        "--stop-policy",
+        choices=[p.value for p in StopPolicy],
+        default=StopPolicy.RESTING.value,
+        help="RESTING assumes the venue holds the stop. A venue that cannot — "
+        "Alpaca will not on a fractional position — needs EVALUATED, and the "
+        "backtest must be run the same way or its drawdowns are fiction.",
+    )
+    parser.add_argument("--start", type=int, default=2005, help="first year of history to load")
     parser.add_argument("--system", default="system4")
     parser.add_argument(
         "--cycle-id",
@@ -86,14 +203,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="decide but do not send")
     args = parser.parse_args(argv)
 
-    cycle_id = args.cycle_id or f"{datetime.now(UTC):%Y%m%d}"
-    targets = load_targets(args.targets)
+    if args.strategy and args.targets:
+        raise SystemExit("--strategy and --targets are alternatives; pass one")
+
+    now = datetime.now(UTC)
+    cycle_id = args.cycle_id or f"{now:%Y%m%d}"
 
     broker = build_broker(args.venue, args.state_dir)
     journal = OrderJournal(args.state_dir / "orders.sqlite")
     switch = KillSwitch.from_max_drawdown(settings.kill_switch_max_drawdown_pct / 100.0)
-
     cycle = TradingCycle(journal=journal, broker=broker, kill_switch=switch, system=args.system)
+
+    targets = load_targets(args.targets)
+    planned_state: dict[Symbol, PositionState] | None = None
+    calendar: list[datetime] = []
+    if args.strategy:
+        panel, benchmark = load_panel(
+            BarStore(settings.parquet_dir), datetime(args.start, 1, 1, tzinfo=UTC)
+        )
+        logger.info("{}", panel)
+        check_freshness(panel, now=now)
+        calendar = list(panel.index)
+        targets, planned_state = plan_targets(
+            STRATEGIES[args.strategy](),
+            panel,
+            benchmark,
+            journal,
+            broker,
+            stop_policy=StopPolicy(args.stop_policy),
+        )
 
     if args.dry_run:
         # Reconcile and decide, then stop before anything is journalled. Useful
@@ -108,6 +246,14 @@ def main(argv: list[str] | None = None) -> int:
 
     report = cycle.run(cycle_id, targets, peak_equity=args.peak_equity)
     cycle.collect_fills()
+
+    if planned_state is not None:
+        # After the fills, not before: a rejected or unfilled order must not
+        # leave stop state behind for a position the venue never opened.
+        opened = {s for s, p in broker.get_positions().items() if p.quantity != 0}
+        journal.save_positions(
+            {s: state for s, state in planned_state.items() if s in opened}, calendar=calendar
+        )
 
     token = settings.telegram_bot_token
     if token is not None and settings.telegram_chat_id:

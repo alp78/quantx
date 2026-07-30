@@ -20,7 +20,8 @@ never reconciles.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Mapping
+from bisect import bisect_left
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -103,12 +104,25 @@ CREATE TABLE IF NOT EXISTS positions (
     symbol      TEXT PRIMARY KEY,
     units       TEXT NOT NULL,
     entry_price TEXT NOT NULL,
-    entry_bar   INTEGER NOT NULL,
+    entry_time  TEXT NOT NULL,
     stop        TEXT NOT NULL,
     high_water  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
 """
+
+
+def _bar_time(calendar: Sequence[datetime], bar: int) -> datetime:
+    """The date of ``bar``, clamped into the calendar.
+
+    A planned entry is stamped one bar ahead of the decision, and in live
+    trading that bar is tomorrow — a session the panel does not contain yet.
+    Clamping to the last known date is the honest approximation: it is the most
+    recent day the process actually saw.
+    """
+    if not calendar:
+        raise ValueError("cannot store position state against an empty calendar")
+    return calendar[min(max(bar, 0), len(calendar) - 1)]
 
 
 def _decimal(value: str | None) -> Decimal | None:
@@ -420,26 +434,35 @@ class OrderJournal:
 
     # -- position state ---------------------------------------------------
 
-    def save_positions(self, positions: Mapping[Symbol, PositionState]) -> None:
+    def save_positions(
+        self, positions: Mapping[Symbol, PositionState], *, calendar: Sequence[datetime]
+    ) -> None:
         """Replace the recorded stop state with ``positions``.
 
         Written as a whole set rather than per symbol: the planner produces the
         complete book each cycle, and a partial update would leave a closed
         position's stop state behind to be re-adopted on the next restart.
+
+        **Entry is stored as a date, not a bar index.** ``entry_bar`` is a
+        position in whichever panel was loaded, and a panel that gains a symbol
+        with earlier history, or is loaded from a different start date, renumbers
+        every bar. A stored index would then point at the wrong day and the
+        "no stop on the entry bar" rule would protect the wrong position. The
+        date is stable; the index is derived from it on the way back in.
         """
         now = datetime.now(UTC).isoformat()
         with self._connect() as conn:
             conn.execute("DELETE FROM positions")
             conn.executemany(
                 "INSERT INTO positions "
-                "(symbol, units, entry_price, entry_bar, stop, high_water, updated_at) "
+                "(symbol, units, entry_price, entry_time, stop, high_water, updated_at) "
                 "VALUES (?,?,?,?,?,?,?)",
                 [
                     (
                         str(symbol),
                         repr(state.units),
                         repr(state.entry_price),
-                        state.entry_bar,
+                        _bar_time(calendar, state.entry_bar).isoformat(),
                         repr(state.stop),
                         repr(state.high_water),
                         now,
@@ -448,8 +471,11 @@ class OrderJournal:
                 ],
             )
 
-    def positions(self) -> dict[Symbol, PositionState]:
+    def positions(self, *, calendar: Sequence[datetime]) -> dict[Symbol, PositionState]:
         """Stop state as of the last cycle that saved it.
+
+        ``entry_bar`` is resolved against ``calendar``, so the returned state is
+        correct for the panel being used now rather than the one that wrote it.
 
         ``repr`` round-trips a float exactly, so a stop read back here is the
         stop that was written — not a decimal approximation of it that could
@@ -459,7 +485,7 @@ class OrderJournal:
             self._connect() as conn,
             closing(
                 conn.execute(
-                    "SELECT symbol, units, entry_price, entry_bar, stop, high_water FROM positions"
+                    "SELECT symbol, units, entry_price, entry_time, stop, high_water FROM positions"
                 )
             ) as cursor,
         ):
@@ -468,7 +494,7 @@ class OrderJournal:
                     symbol=Symbol(row["symbol"]),
                     units=float(row["units"]),
                     entry_price=float(row["entry_price"]),
-                    entry_bar=int(row["entry_bar"]),
+                    entry_bar=bisect_left(calendar, datetime.fromisoformat(row["entry_time"])),
                     stop=float(row["stop"]),
                     high_water=float(row["high_water"]),
                 )
