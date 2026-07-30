@@ -72,10 +72,12 @@ def test_ohlc_is_scaled_consistently_by_the_adjustment_factor():
     assert row["high"] >= max(row["open"], row["close"])
 
 
-def test_volume_is_left_unadjusted():
-    """adjusted_close folds in dividends too, so reusing it over-adjusts volume.
+def test_dollar_volume_is_preserved_exactly():
+    """close * volume must survive adjustment unchanged.
 
-    Leaving it raw also keeps price*volume equal to true historical dollar volume.
+    Leaving volume raw understates dollar volume by the whole split factor,
+    which silently guts any liquidity filter. Dividing volume by the same
+    factor the prices were scaled by keeps the product identical.
     """
     rows = _payload(
         [
@@ -91,7 +93,10 @@ def test_volume_is_left_unadjusted():
         ]
     )
     bars = _provider(rows).fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL).bars
-    assert bars.iloc[0]["volume"] == pytest.approx(1_000.0)
+    row = bars.iloc[0]
+    # factor 0.5 -> price halved, volume doubled, product unchanged
+    assert row["volume"] == pytest.approx(2_000.0)
+    assert row["close"] * row["volume"] == pytest.approx(100.0 * 1_000.0)
 
 
 def test_adjust_false_returns_raw_prices():

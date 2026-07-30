@@ -18,6 +18,7 @@ import pytest
 from quant.research.panel import Panel
 from quant.research.portfolio import run_portfolio
 from quant.research.synthetic import random_walk_bars
+from quant.risk.sizing import atr as atr_single
 from quant.strategies.bensdorp import LongTrendHighMomentum, atr_frame, rsi_frame
 from quant.types import Symbol
 
@@ -262,3 +263,55 @@ def test_system_1_has_the_published_parameters():
     assert system.max_positions == 10
     assert system.risk_fraction == 0.02
     assert system.max_position_fraction == 0.10
+
+
+def test_stop_below_zero_is_skipped_not_fatal():
+    """A stop at or below zero must skip the symbol, not raise.
+
+    Found by Test C on real data: 5 x ATR(20) can exceed the entire share price
+    for a distressed stock, putting the stop at -1377 on a sub-$100 name. That
+    passed the `stop >= price` guard (it is finite and lower than the price) and
+    blew up inside position_size, killing a 20-year backtest at one bad symbol.
+    Random walks never generate an ATR that large, so only real data found it.
+    """
+
+    @dataclass(slots=True)
+    class NegativeStop(MomentumRanker):
+        def initial_stop(self, symbol: Symbol, i: int, fill_price: float) -> float:
+            return -1_000.0
+
+    panel = make_panel(20, 400, seed=9)
+    result = run_portfolio(panel, NegativeStop(), warmup=100)
+    assert result.n_trades == 0, "a negative stop should prevent any entry"
+    assert result.equity.notna().all()
+    assert result.final_equity == pytest.approx(result.initial_equity)
+
+
+def test_panel_atr_agrees_with_the_single_asset_implementation():
+    """The panel ATR must track the tested single-asset one.
+
+    They seed differently — sizing.atr seeds with an SMA of the first N true
+    ranges (Wilder's convention), while the panel version uses pandas ewm, which
+    starts from the first value. Convergence is slower than it looks: measured
+    at 11% divergence by bar 40, 0.5% by bar 100 and 0.003% by bar 200, i.e.
+    roughly 10x the window rather than 2x.
+
+    That is acceptable here for a specific reason. System 1 ranks on a 200-day
+    rate of change, so a symbol cannot be eligible until it has 200 bars of
+    history — by which point the two agree to three decimal places. A system
+    with a shorter warm-up would need the seeding aligned.
+    """
+    panel = make_panel(5, 500, seed=11)
+    panel_atr = atr_frame(panel, 20)
+
+    for symbol in panel.symbols:
+        single = atr_single(
+            panel.high[symbol].to_numpy(np.float64),
+            panel.low[symbol].to_numpy(np.float64),
+            panel.close[symbol].to_numpy(np.float64),
+            period=20,
+        )
+        values = panel_atr[symbol].to_numpy()
+        settled = slice(200, None)  # past the seeding difference; see docstring
+        rel = np.abs(single[settled] - values[settled]) / single[settled]
+        assert np.nanmax(rel) < 1e-3, f"{symbol}: panel ATR diverges by {np.nanmax(rel):.2%}"

@@ -15,11 +15,20 @@ raw and 0.2839 adjusted — a factor of ~135. Feeding raw closes into a
 mean-reversion system would register a series of catastrophic phantom crashes on
 every split.
 
-⚠️ **Volume is deliberately left unadjusted.** ``adjusted_close`` folds in both
-splits *and* dividends, but volume should only ever be adjusted for splits, so
-reusing that factor would over-adjust it. Leaving volume raw also happens to be
-what liquidity filters want: raw price times raw volume is the true historical
-dollar volume traded. Compute dollar-volume filters from ``adjust=False`` bars.
+**Volume is divided by the same factor**, which is what makes dollar volume
+correct. If ``adjusted_close = close * f`` then ``adjusted_volume = volume / f``
+gives ``adj_close * adj_volume == close * volume`` exactly — the true historical
+dollar traded, independent of what ``f`` contains.
+
+This matters more than it sounds. Leaving volume raw understates dollar volume
+by the full split factor: AAPL on 2005-06-01 shows $547M against a true $16.3B,
+a 30x error. Bensdorp's $50M liquidity filter then rejects most of the market
+and the strategy sits in cash. That is precisely what happened on the first
+Test C run.
+
+The trade-off is that ``volume`` alone is no longer a pure share count — it is
+over-adjusted by the dividend component of ``f``. Dollar volume is what the
+filters use, so this is the right way round.
 """
 
 from __future__ import annotations
@@ -212,7 +221,8 @@ class EODHDProvider:
             for column in ("open", "high", "low"):
                 values[column] = values[column] * factor
             values["close"] = adjusted
-            # volume intentionally untouched — see the module docstring
+            # Preserves close * volume exactly. See the module docstring.
+            values["volume"] = values["volume"] / factor
 
         return pd.DataFrame(values, index=idx).sort_index()
 

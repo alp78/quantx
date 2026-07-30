@@ -330,7 +330,10 @@ def _try_enter(
         return None
 
     stop = strategy.initial_stop(symbol, i, float(price))
-    if not np.isfinite(stop) or stop >= price:
+    # A stop at or below zero means the ATR multiple exceeds the entire share
+    # price — the position cannot be risk-sized at all, so skip it. Synthetic
+    # random walks never produce this; distressed real stocks do, routinely.
+    if not np.isfinite(stop) or stop <= 0 or stop >= price:
         return None
 
     units = float(
