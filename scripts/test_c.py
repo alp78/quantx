@@ -49,7 +49,12 @@ from quant.types import Symbol, Timeframe
 
 UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
 BENCHMARK = Symbol("SPY.US")
-START = datetime(2000, 1, 1, tzinfo=UTC)
+
+#: Bensdorp's published window. Pass a year on the command line to shorten it.
+#: Coverage thins going back — 6,241 symbols have a bar by end-1998 but only
+#: 1,893 by end-1995 — so the earliest years run against a smaller universe
+#: than he had, which should understate rather than flatter the result.
+START = datetime(int(sys.argv[1]) if len(sys.argv) > 1 else 1995, 1, 1, tzinfo=UTC)
 END = datetime(2019, 12, 31, tzinfo=UTC)
 
 TARGETS = {
@@ -136,6 +141,7 @@ def main() -> int:
         else:
             print(f"  {key:<18}{target:>11.2f}{value:>12.2f}")
     print(f"  {'-' * 42}")
+    print(f"  {'avg hold (cal days)':<18}{'':>11} {result.avg_days_held:>11.0f}")
     print(f"  {'trades':<18}{'':>11} {result.n_trades:>11,}")
     print(f"  {'final equity':<18}{'':>11} {result.final_equity:>11,.0f}")
     print(f"  {'longest DD (bars)':<18}{'':>11} {max_drawdown_duration(result.equity):>11,}")
@@ -151,7 +157,13 @@ def main() -> int:
     checks = {
         "asymmetric (W/L > 2)": ratio > 2.0,
         "win rate below 50%": 0.25 < rate < 0.55,
-        "multi-month holds": result.avg_bars_held > 100,
+        # Calendar days, which is the unit this threshold was calibrated in
+        # when the check was written. It later read a bar count against the
+        # same number, comparing two different units. 100 calendar days is
+        # a bit over three months — enough to tell a trend system from a
+        # swing system, which is all this check is for. It is deliberately
+        # *not* a test that the 213 in TARGETS was reproduced; it was not.
+        "multi-month holds": result.avg_days_held > 100,
         "honest drawdown": actual["max drawdown"] < -0.15,
         "positive CAGR": actual["CAGR"] > 0,
         "enough trades to judge": result.n_trades > 100,

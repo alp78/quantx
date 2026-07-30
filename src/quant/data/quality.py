@@ -444,8 +444,13 @@ def recycled_ticker_mask(
     blank = pd.DataFrame(False, index=close.index, columns=close.columns)
     valid = close.where(close > 0)
 
-    before = valid.rolling(window, min_periods=2).median().shift(1)
-    after = valid[::-1].rolling(window, min_periods=2).median()[::-1].shift(-1)
+    # Levels are measured over the last and next *known* prices, not over raw
+    # rows. Lions Gate's post-reclassification segment trades on 4 days out of
+    # 20, so a plain rolling median never reaches min_periods, the forward level
+    # comes back NaN, and a 52x join goes undetected — leaving a position to be
+    # marked from $26 down to $0.50 and booked at -97.5%.
+    before = valid.ffill().rolling(window, min_periods=2).median().shift(1)
+    after = valid.bfill()[::-1].rolling(window, min_periods=2).median()[::-1].shift(-1)
     with np.errstate(divide="ignore", invalid="ignore"):
         step, regime = valid / before, after / before
 

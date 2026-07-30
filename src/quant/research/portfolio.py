@@ -159,6 +159,14 @@ class PortfolioResult:
         return float(np.mean([t.bars_held for t in self.trades]))
 
     @property
+    def avg_days_held(self) -> float:
+        """Calendar days, roughly 1.45x the bar count. Reported alongside
+        ``avg_bars_held`` because published hold figures rarely state which."""
+        if not self.trades:
+            return 0.0
+        return float(np.mean([t.days_held.days for t in self.trades]))
+
+    @property
     def exit_reasons(self) -> dict[str, int]:
         counts: dict[str, int] = {}
         for trade in self.trades:
@@ -445,8 +453,13 @@ def _try_exit(
         exit_price = market.last_price(i, position.symbol)
         reason = "delisted"
     else:
+        # "The day after entering the trade, place a stop-loss below the
+        # execution price of five times the ATR" — Bensdorp, System 1. The stop
+        # is not resting on the entry bar, so a position cannot be stopped out
+        # on the day it is opened.
         low = market.low[i, col]
-        if not (np.isfinite(low) and low > 0 and low <= position.stop):
+        resting = i > position.entry_bar
+        if not (resting and np.isfinite(low) and low > 0 and low <= position.stop):
             position.update_trailing(float(close), strategy.trailing_stop_pct)
             return None
         # A gap through the stop fills at the open, not at the stop price.

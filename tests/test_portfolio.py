@@ -398,6 +398,31 @@ def test_a_short_corrupt_segment_cannot_outweigh_a_long_real_one():
     assert kept > 250, f"kept only {kept} bars — the corrupt segment won"
 
 
+def test_recycled_ticker_is_caught_even_when_the_new_security_trades_rarely():
+    """LGF.US trades on ~4 days in 20 after the share-class reclassification.
+
+    A plain rolling median over rows never reaches min_periods on data that
+    sparse, so the forward level is NaN and a 52x join goes undetected — a held
+    position is then marked from $26 down to $0.50 and booked at -97.5%.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    for column in ("open", "high", "low", "close"):
+        col = frame.columns.get_loc(column)
+        frame.iloc[200:, col] /= 50.0
+    # the recycled security barely trades: keep one bar in five
+    keep = np.zeros(len(frame), dtype=bool)
+    keep[:200] = True
+    keep[200::5] = True
+    frame.loc[~keep] = float("nan")
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    close = panel.close[Symbol("S00")]
+    assert close.iloc[:200].notna().any(), "the real security was discarded"
+    assert close.iloc[200:].isna().all(), "the sparse recycled segment survived"
+
+
 def test_a_long_lived_collapse_is_kept_as_price_history():
     """The counterpart: a stock that crashes and then trades there for months
     is real, and must not be laundered into an exit at the pre-crash price.
@@ -448,6 +473,52 @@ def test_engine_never_exits_at_a_zero_price():
             f"{trade.symbol} lost {1 - trade.exit_price / trade.entry_price:.1%} "
             f"despite a stop — that is a zero print, not a market move"
         )
+
+
+def test_stop_is_not_resting_on_the_entry_bar():
+    """Bensdorp places the stop "the day after entering the trade".
+
+    Checking it on the entry bar lets a position be opened and stopped out on
+    the same day, which the specification does not allow.
+    """
+    n = 300
+    flat = np.full(n, 100.0)
+    low = flat.copy()
+    # Bar 151 is the entry bar: it opens at 100 but trades down through the
+    # stop intraday. Bar 200 does the same, long after the stop is resting.
+    low[151] = 40.0
+    low[200] = 40.0
+    index = pd.date_range("2020-01-01", periods=n, freq="D", tz="UTC", name="timestamp")
+    frame = pd.DataFrame(
+        {
+            "open": flat,
+            "high": flat,
+            "low": low,
+            "close": flat,
+            "volume": np.full(n, 1e6),
+        },
+        index=index,
+    )
+    panel = Panel.from_bars({Symbol("ONE"): frame}, min_participation=0.0)
+
+    @dataclass(slots=True)
+    class EnterOnce(MomentumRanker):
+        max_positions: int = 1
+
+        def ranked_candidates(self, i: int) -> list[Symbol]:
+            return [Symbol("ONE")] if i == 150 else []
+
+        def initial_stop(self, symbol: Symbol, i: int, fill_price: float) -> float:
+            return fill_price * 0.9  # 40.0 is far through it
+
+    result = run_portfolio(panel, EnterOnce(), warmup=100, slippage_rate=0.0)
+    assert result.n_trades == 1
+    trade = result.trades[0]
+    assert trade.entry_bar == 151, "entry should fill at bar 151's open"
+    assert trade.exit_bar == 200, (
+        f"exited at bar {trade.exit_bar}; the stop was not resting on bar 151 "
+        f"and must not have fired there"
+    )
 
 
 def test_a_gap_does_not_liquidate_the_position():
