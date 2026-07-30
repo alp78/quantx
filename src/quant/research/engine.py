@@ -93,21 +93,64 @@ class _PositionTracker:
 
     Kept separate from the execution loop so each does one job: the loop moves
     cash and units, this decides when a trade started and finished.
+
+    P&L is **realised incrementally**, which the naive version got wrong. Since
+    ``target_weight`` is a fraction of *current* equity, the position is resized
+    on almost every bar, and a signal flipping from +1 to -1 reverses it without
+    ever passing through flat. Computing P&L as ``(exit - entry) * entry_units``
+    silently ignores both: a losing round trip could be booked as a win, which
+    corrupts win rate and win/loss ratio while leaving the equity curve correct
+    and therefore looking fine.
+
+    P&L is booked at the **reference price**, not the slipped fill price, with
+    slippage charged explicitly in ``costs``. Booking at the fill price would
+    count slippage twice — once inside the fill and again in the cost line — and
+    the trade log would then disagree with the equity curve by exactly the
+    accumulated slippage.
+
+    So ``Trade.entry_price`` and ``exit_price`` are reference prices; the total
+    friction paid is in ``Trade.costs``.
+
+    The invariant that matters, asserted in the tests: when a position ends
+    flat, the trade P&Ls must sum to the actual change in equity.
     """
 
-    __slots__ = ("_costs", "_entry_price", "_entry_time", "_units")
+    __slots__ = ("_costs", "_entry_price", "_entry_time", "_entry_units", "_realised", "_units")
 
     def __init__(self) -> None:
         self._entry_time: pd.Timestamp | None = None
-        self._entry_price = 0.0
-        self._units = 0.0
+        self._entry_price = 0.0  # weighted-average entry
+        self._entry_units = 0.0  # size at first entry, for reporting
+        self._units = 0.0  # current signed size
         self._costs = 0.0
+        self._realised = 0.0
+
+    def _open(self, time: pd.Timestamp, price: float, units: float, costs: float) -> None:
+        self._entry_time = time
+        self._entry_price = price
+        self._entry_units = units
+        self._units = units
+        self._costs = costs
+        self._realised = 0.0
+
+    def _close(self, time: pd.Timestamp, price: float) -> Trade:
+        trade = Trade(
+            entry_time=self._entry_time or time,
+            exit_time=time,
+            entry_price=self._entry_price,
+            exit_price=price,
+            quantity=self._entry_units,
+            costs=self._costs,
+            pnl=self._realised - self._costs,
+        )
+        self._entry_time = None
+        return trade
 
     def on_change(
         self,
         *,
         time: pd.Timestamp,
-        fill_price: float,
+        price: float,
         old_units: float,
         new_units: float,
         step_costs: float,
@@ -116,33 +159,34 @@ class _PositionTracker:
         was_flat = abs(old_units) <= _MIN_TRADE_UNITS
         now_flat = abs(new_units) <= _MIN_TRADE_UNITS
 
-        if was_flat and not now_flat:
-            self._entry_time = time
-            self._entry_price = fill_price
-            self._units = new_units
-            self._costs = step_costs
+        if was_flat and now_flat:
             return None
 
-        if not was_flat and now_flat and self._entry_time is not None:
-            gross = (fill_price - self._entry_price) * self._units
-            costs = self._costs + step_costs
-            trade = Trade(
-                entry_time=self._entry_time,
-                exit_time=time,
-                entry_price=self._entry_price,
-                exit_price=fill_price,
-                quantity=self._units,
-                costs=costs,
-                pnl=gross - costs,
-            )
-            self._entry_time = None
-            self._costs = 0.0
+        if was_flat:
+            self._open(time, price, new_units, step_costs)
+            return None
+
+        self._costs += step_costs
+        flipped = not now_flat and (old_units > 0) != (new_units > 0)
+
+        if now_flat or flipped:
+            # Realise the whole remaining position at this fill.
+            self._realised += (price - self._entry_price) * self._units
+            trade = self._close(time, price)
+            if flipped:
+                # Costs for this fill were charged to the trade just closed.
+                self._open(time, price, new_units, 0.0)
             return trade
 
-        # Size change or flip: accumulate cost against the open position. A flip
-        # stays one continuing trade rather than being split, which keeps the
-        # trade count honest.
-        self._costs += step_costs
+        if abs(new_units) > abs(old_units):
+            # Scaling in: blend the entry price, realise nothing yet.
+            added = new_units - old_units
+            self._entry_price = (self._entry_price * old_units + price * added) / new_units
+        else:
+            # Scaling out: realise P&L on the portion closed.
+            self._realised += (price - self._entry_price) * (old_units - new_units)
+
+        self._units = new_units
         return None
 
 
@@ -206,7 +250,7 @@ def run_backtest(
 
                     closed = tracker.on_change(
                         time=cast(pd.Timestamp, bars.index[i]),
-                        fill_price=fill_price,
+                        price=price,
                         old_units=units,
                         new_units=target_units,
                         step_costs=step_costs,
