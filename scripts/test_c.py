@@ -1,7 +1,13 @@
 """TEST C — reproduce Bensdorp's published results on real data.
 
-    .quant/bin/python scripts/test_c.py            # both systems, 1995-2019
-    .quant/bin/python scripts/test_c.py 1 2000     # System 1 only, from 2000
+    .quant/bin/python scripts/test_c.py             # both systems, 1995-2019
+    .quant/bin/python scripts/test_c.py 1 2000      # System 1 only, from 2000
+    .quant/bin/python scripts/test_c.py --evaluated # stops checked at the close
+
+``--evaluated`` re-runs the same systems without a resting stop, which is what a
+venue that will not hold one on a fractional position forces. The difference
+between the two runs is the price of trading fractionally, and it is a number
+the risk limits have to be set against rather than a footnote.
 
 Tests A and B validate the *engine* against synthetic data with known ground
 truth. Test C validates the *data pipeline* — splits, delistings, adjustment,
@@ -66,6 +72,7 @@ from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, PortfolioStrategy, run_portfolio
 from quant.research.tax import assess_safe_harbour
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quant.strategies.targets import StopPolicy
 from quant.types import Symbol, Timeframe
 
 UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
@@ -231,6 +238,7 @@ def report(spec: Published, system: PortfolioStrategy, result: PortfolioResult) 
 
 
 def main() -> int:
+    policy = StopPolicy.EVALUATED if "--evaluated" in sys.argv[1:] else StopPolicy.RESTING
     wanted = [a for a in sys.argv[1:] if a in SYSTEMS]
     years = [a for a in sys.argv[1:] if a.isdigit() and a not in SYSTEMS]
     start = datetime(int(years[0]) if years else 1995, 1, 1, tzinfo=UTC)
@@ -241,6 +249,7 @@ def main() -> int:
         logger.error("universe not built — run scripts/build_universe.py")
         return 1
 
+    logger.info("stop policy: {}", policy.value)
     panel = load_panel(store, load_universe(UNIVERSE_PATH), start)
     logger.info("{}", panel)
 
@@ -270,6 +279,7 @@ def main() -> int:
             min_commission=MIN_COMMISSION,
             slippage_rate=SLIPPAGE_RATE,
             warmup=spec.warmup,
+            stop_policy=policy,
         )
         ok &= report(spec, system, result)
 

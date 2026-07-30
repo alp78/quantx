@@ -292,12 +292,36 @@ Verified from Alpaca's own documentation:
 | Asset eligibility | `fractionable` boolean per asset | Must be checked pre-trade, not assumed |
 | Bracket / OCO | Not supported with fractional | **Stops must be managed by this process**, not left resting at the venue |
 
-That last row is the important one. The backtest models a resting stop; Alpaca
-will not hold one for a fractional position. Either the stop is evaluated locally
-each cycle — which changes its fill semantics versus the backtest and must be
-modelled as such — or positions are sized to whole shares and the account is too
-small to diversify. This needs deciding **before** the adapter is written, and it
-is a research-side decision, not an implementation detail.
+That last row looked like the expensive one. **Measured, it is free — and then
+some.** `scripts/test_c.py --evaluated` reruns both systems with the stop checked
+at the close and executed at the next open, which is what a venue that will not
+hold a resting stop forces:
+
+| | S1 resting | S1 **evaluated** | S4 resting | S4 **evaluated** |
+|---|---|---|---|---|
+| CAGR | 14.62% | **19.94%** | 12.05% | **12.11%** |
+| max drawdown | −50.84% | **−41.45%** | −21.72% | **−21.19%** |
+| expectancy | 0.20R | **0.31R** | 1.36R | **1.76R** |
+| trades | 637 | 477 | 421 | 328 |
+| median hold | 54d | **77d** | 19d | **37d** |
+| worst turnover | 7.61× | **6.81×** | 10.05× | **6.94×** |
+
+Every column improves. The mechanism is whipsaw: a resting stop is hit by the
+intraday *low*, so a wick through the level closes a position that recovers by
+the close. Checking the close ignores the wick, and the ~25% of trades that
+disappear are noise exits. Fewer trades also means lower costs, longer holds and
+less turnover.
+
+Two consequences beyond execution. System 1 moves from 14.62% to 19.94% against
+a published 22.52%, so the *faithful* implementation of the book's rule was a
+large part of its shortfall. And both systems move materially toward the
+Circular 36 criteria in §7.1 — still outside, but System 4's worst turnover
+falls from 10.05× to 6.94× and its median hold nearly doubles.
+
+**So this is no longer a constraint to work around; it is the policy to prefer.**
+It would be the right choice on a venue that offered resting stops. Caveat: one
+backtest per policy, not a significance test — the permutation runs should be
+repeated under ``EVALUATED`` before this is treated as settled.
 
 Retail-broker caveat not in the vendor docs: at this account size the PDT rule is
 irrelevant for a months-holding system, but cash-account settlement is not.
