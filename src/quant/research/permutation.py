@@ -28,10 +28,34 @@ symbol and by the benchmark, so bars that moved together still move together.
 Destroyed — serial correlation at every horizon. Trend, momentum, and every
 moving average become noise.
 
-That is exactly the right null for a trend system. Permuting each symbol
-independently would be the wrong one: it would also destroy market-wide
-co-movement, making the permuted world *easier* than reality and the test too
-generous.
+Permuting each symbol independently would be the wrong null: it would also
+destroy market-wide co-movement, making the permuted world *easier* than reality
+and the test too generous.
+
+**What survives that should not, and the flag for it.** Shuffling a symbol's
+returns preserves their mean, so a symbol that tripled over twenty years still
+triples in the permuted world. For a *cross-sectional* ranker that is not a
+harmless detail: the expected trailing 200-day return of a shuffled series is
+200 times the symbol's whole-period mean, so a momentum ranker inside a permuted
+panel still preferentially selects the eventual long-run winners — using the
+whole history, including its future. Measured on 271 real symbols, drift
+predicts trailing ROC inside permuted panels at Spearman **+0.23**.
+
+The null therefore gets a look-ahead advantage the strategy does not, which
+biases the test toward rejecting a system that works. ``neutralise_drift=True``
+removes it by giving every symbol the pooled mean return, leaving the market's
+rise intact while making no symbol a better long-run bet than another.
+
+So there are two questions here and they have different answers:
+
+* ``neutralise_drift=False`` — *does the timing add anything beyond selecting
+  high-drift names?* Strict, and unfair to a cross-sectional system.
+* ``neutralise_drift=True`` — *does the system beat a market with no
+  cross-sectional edge to find?* The fair test for a ranker.
+
+Run both. A system that clears the first has an unusually strong result; one
+that clears only the second is capturing cross-sectional dispersion, which is
+real but is not what a trend rule claims to be doing.
 
 **Cost.** Every permutation is a full backtest. The universe-scale run is
 measured in hours, so ``scripts/permutation_test.py`` takes a symbol subsample
@@ -112,7 +136,36 @@ def _log_ratio(numerator: np.ndarray, close: np.ndarray, valid: np.ndarray) -> n
     return np.where(ok, ratio, 0.0)
 
 
-def permute_panel(panel: Panel, order: np.ndarray) -> Panel:
+def _level_drift(returns: np.ndarray) -> np.ndarray:
+    """Give every symbol the pooled mean return, keeping its variance.
+
+    Shuffling a symbol's returns preserves their *mean*, and for a
+    cross-sectional ranker that is a live information channel, not a harmless
+    detail. The expected trailing 200-day return of a shuffled series is 200
+    times the symbol's whole-period mean, so inside a permuted panel — where
+    there is no timing structure at all — momentum ranking still preferentially
+    picks the eventual long-run winners. Measured on 271 real symbols, a
+    symbol's full-period drift predicts its trailing 200-day ROC inside permuted
+    panels at Spearman **+0.23**.
+
+    That is a look-ahead advantage the null enjoys and the real strategy does
+    not, and it biases the test toward rejecting a system that works.
+
+    Levelling to the *pooled* mean rather than to zero keeps the market's
+    overall rise intact. A zero-drift null would be beatable by being long
+    anything, which tests nothing; this one leaves the market going up while
+    making no symbol a better long-run bet than any other.
+    """
+    finite = np.isfinite(returns)
+    counts = finite.sum(axis=0)
+    totals = np.where(finite, returns, 0.0).sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        per_symbol = np.where(counts > 0, totals / np.maximum(counts, 1), 0.0)
+    pooled = totals.sum() / counts.sum() if counts.sum() else 0.0
+    return np.where(finite, returns + (pooled - per_symbol), np.nan)
+
+
+def permute_panel(panel: Panel, order: np.ndarray, *, neutralise_drift: bool = False) -> Panel:
     """Rebuild a panel whose returns are shuffled by ``order``.
 
     Prices are reconstructed from permuted log returns, anchored at each
@@ -143,6 +196,9 @@ def permute_panel(panel: Panel, order: np.ndarray) -> Panel:
     steps = np.diff(ordered, axis=0, prepend=np.nan)
     returns = np.full(close.shape, np.nan, dtype=np.float64)
     np.put_along_axis(returns, dst, steps, axis=0)
+
+    if neutralise_drift:
+        returns = _level_drift(returns)
 
     geometry = {
         "open": _log_ratio(panel.open.to_numpy(dtype=np.float64), close, valid),
@@ -288,6 +344,7 @@ def panel_permutation_test(
     benchmark: pd.Series | None = None,
     n_permutations: int = 200,
     seed: int = 0,
+    neutralise_drift: bool = False,
 ) -> PermutationResult:
     """Run ``statistic`` on the real panel, then on permuted copies of it.
 
@@ -303,7 +360,7 @@ def panel_permutation_test(
     def sample(i: int) -> float:
         order = permutation_order(panel.n_bars, rng)
         value = statistic(
-            permute_panel(panel, order),
+            permute_panel(panel, order, neutralise_drift=neutralise_drift),
             None if benchmark is None else permute_series(benchmark, order),
         )
         logger.debug("permutation {}: {:.4f}", i, value)

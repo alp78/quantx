@@ -67,6 +67,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--statistic", choices=("cagr", "sharpe"), default="cagr")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
+        "--neutralise-drift",
+        action="store_true",
+        help="give every symbol the pooled mean return in the null. Without it "
+        "the permuted panel keeps each symbol's whole-period drift, which a "
+        "cross-sectional ranker can still select on — a look-ahead advantage "
+        "the null gets and the strategy does not.",
+    )
+    parser.add_argument(
         "--alpha", type=float, default=0.05, help="significance level for the exit code"
     )
     return parser.parse_args()
@@ -124,6 +132,7 @@ def main() -> int:
         benchmark=frame["close"],
         n_permutations=args.permutations,
         seed=args.seed,
+        neutralise_drift=args.neutralise_drift,
     )
 
     return report(outcome, panel, args)
@@ -132,7 +141,8 @@ def main() -> int:
 def report(outcome: PermutationResult, panel: Panel, args: argparse.Namespace) -> int:
     samples = np.asarray(outcome.samples, dtype=np.float64)
     print(f"\n{'=' * 62}")
-    print(f"  PERMUTATION TEST — System {args.system}, statistic {args.statistic}")
+    null = "drift-neutral" if args.neutralise_drift else "drift-preserving"
+    print(f"  PERMUTATION TEST — System {args.system}, {args.statistic}, {null} null")
     print(f"{'=' * 62}")
     print(f"  symbols            {panel.n_symbols:>12,}")
     print(f"  bars               {panel.n_bars:>12,}")

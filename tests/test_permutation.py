@@ -145,6 +145,82 @@ def test_trend_is_destroyed(panel: Panel):
     )
 
 
+def test_drift_leaks_into_a_ranker_unless_it_is_neutralised(panel: Panel):
+    """The defect that made the first real run's p-value uninterpretable.
+
+    Shuffling preserves each symbol's mean return, so inside a permuted panel —
+    where no timing structure exists at all — trailing momentum still ranks the
+    long-run winners first. The null gets to peek at the future; the strategy
+    does not.
+    """
+
+    # Needs a real cross-section: a rank correlation over the three-symbol
+    # fixture takes four possible values and measures nothing.
+    wide = Panel.from_bars(
+        {
+            Symbol(f"S{k:02d}"): random_walk_bars(600, seed=300 + k, drift=0.0002 * (k - 20))
+            for k in range(40)
+        },
+        min_participation=0.0,
+    )
+
+    def drift_versus_momentum(p: Panel) -> float:
+        closes = p.close
+        ratio = closes.iloc[-1] / closes.iloc[0]
+        whole_period = pd.Series(np.log(ratio.to_numpy(dtype=np.float64)), index=ratio.index)
+        whole_period = whole_period.dropna()
+        trailing = (closes / closes.shift(200) - 1.0).iloc[-1].dropna()
+        shared = whole_period.index.intersection(trailing.index)
+        return float(
+            pd.Series(trailing[shared]).corr(pd.Series(whole_period[shared]), method="spearman")
+        )
+
+    rng = np.random.default_rng(21)
+    leaky, level = [], []
+    for _ in range(10):
+        order = permutation_order(wide.n_bars, rng)
+        leaky.append(drift_versus_momentum(permute_panel(wide, order)))
+        level.append(drift_versus_momentum(permute_panel(wide, order, neutralise_drift=True)))
+
+    assert float(np.mean(leaky)) > 0.2, (
+        "the fixture does not reproduce the leak, so it cannot show the fix"
+    )
+    assert float(np.mean(level)) < float(np.mean(leaky)) / 2, (
+        "neutralising drift did not reduce the ranker's ability to recover "
+        "long-run winners from a panel with no timing structure"
+    )
+
+
+def test_neutralising_drift_equalises_symbol_returns_without_flattening_the_market(panel: Panel):
+    """Every symbol gets the pooled drift — not zero drift.
+
+    Zero would make the null beatable by being long anything, which tests
+    nothing. The market must still rise.
+    """
+    order = permutation_order(panel.n_bars, np.random.default_rng(23))
+    permuted = permute_panel(panel, order, neutralise_drift=True)
+
+    means = [float(np.mean(log_returns(permuted.close[s]))) for s in panel.symbols]
+    assert np.std(means) < 1e-3, "symbols still differ in drift"
+    assert np.mean(means) > 0, "the market stopped rising; the null is now trivial"
+
+
+def test_neutralising_drift_leaves_volatility_alone(panel: Panel):
+    """Only the mean is moved. Changing the variance would change the ATR."""
+    order = permutation_order(panel.n_bars, np.random.default_rng(29))
+    plain = permute_panel(panel, order)
+    level = permute_panel(panel, order, neutralise_drift=True)
+
+    for symbol in panel.symbols:
+        before = float(np.std(log_returns(plain.close[symbol])))
+        after = float(np.std(log_returns(level.close[symbol])))
+        # Not exact, and the residual is the documented anchor artefact: the
+        # zero substituted on the first valid bar is not shifted with the rest,
+        # so the set's variance moves by O(1/K). Tolerance is set above that and
+        # far below any change that would matter to an ATR.
+        assert after == pytest.approx(before, rel=1e-3)
+
+
 # -- the statistic ----------------------------------------------------------
 
 
