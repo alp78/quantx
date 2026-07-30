@@ -48,6 +48,16 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
 
+    #: Alpaca credentials. SecretStr so they cannot be logged by accident —
+    #: call .get_secret_value() at the point of use, which is the broker
+    #: constructor and nowhere else.
+    alpaca_api_key: SecretStr | None = None
+    alpaca_secret_key: SecretStr | None = None
+
+    #: Live trading is opt-in twice: this flag *and* an explicit --venue.
+    #: Defaulting to paper means a missing setting cannot send a real order.
+    alpaca_paper: bool = True
+
     #: Hard stop, checked before every order submission (standing rule 4).
     kill_switch_max_drawdown_pct: float = Field(default=10.0, gt=0, le=100)
 

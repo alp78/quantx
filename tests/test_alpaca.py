@@ -1,0 +1,360 @@
+"""Alpaca adapter, against a fake venue.
+
+There is no account yet, so nothing here touches the network. That is a real
+limitation and it is stated in the runbook: these tests prove the adapter obeys
+the ``Broker`` contract and the venue's documented constraints, not that Alpaca
+behaves as documented.
+
+The properties worth testing are the ones that cost money when wrong:
+idempotency on ``client_order_id``, the symbol round trip, and the mapping from
+venue errors onto "no" versus "I don't know".
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from quant.execution.alpaca import (
+    MAX_FRACTIONAL_DECIMALS,
+    AlpacaBroker,
+    from_venue_symbol,
+    to_venue_symbol,
+)
+from quant.execution.broker import (
+    Broker,
+    DuplicateOrderError,
+    InsufficientFundsError,
+    OrderRejectedError,
+)
+from quant.types import ClientOrderId, Order, OrderSide, OrderType, Symbol
+
+EPOCH = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+class VenueError(Exception):
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@dataclass
+class FakeOrder:
+    id: str
+    client_order_id: str
+    symbol: str
+    side: str
+    qty: str
+    filled_qty: str = "0"
+    filled_avg_price: str | None = None
+    filled_at: datetime | None = None
+    updated_at: datetime = EPOCH
+
+
+@dataclass
+class FakeAccount:
+    equity: str = "10000.00"
+    cash: str = "10000.00"
+
+
+@dataclass
+class FakePosition:
+    symbol: str
+    qty: str
+    avg_entry_price: str
+
+
+@dataclass
+class FakeAsset:
+    fractionable: bool = True
+
+
+@dataclass
+class FakeClient:
+    """Just enough venue to exercise the adapter."""
+
+    orders: dict[str, FakeOrder] = field(default_factory=dict)
+    positions: list[FakePosition] = field(default_factory=list)
+    account: FakeAccount = field(default_factory=FakeAccount)
+    asset: FakeAsset = field(default_factory=FakeAsset)
+    submitted: list[Any] = field(default_factory=list)
+    raise_on_submit: Exception | None = None
+    cancelled: list[str] = field(default_factory=list)
+    _seq: int = 0
+
+    def get_account(self) -> FakeAccount:
+        return self.account
+
+    def get_all_positions(self) -> list[FakePosition]:
+        return self.positions
+
+    def get_asset(self, symbol_or_asset_id: str) -> FakeAsset:
+        return self.asset
+
+    def get_order_by_client_id(self, client_id: str) -> FakeOrder:
+        if client_id not in self.orders:
+            raise VenueError(f"order not found: {client_id}", 404)
+        return self.orders[client_id]
+
+    def submit_order(self, order_data: Any) -> FakeOrder:
+        if self.raise_on_submit is not None:
+            raise self.raise_on_submit
+        self.submitted.append(order_data)
+        self._seq += 1
+        placed = FakeOrder(
+            id=f"venue-{self._seq}",
+            client_order_id=order_data.client_order_id,
+            symbol=order_data.symbol,
+            side=str(order_data.side),
+            qty=str(order_data.qty),
+        )
+        self.orders[placed.client_order_id] = placed
+        return placed
+
+    def cancel_order_by_id(self, order_id: Any) -> None:
+        self.cancelled.append(str(order_id))
+
+    def get_orders(self, filter: Any = None) -> list[FakeOrder]:  # noqa: A002 — SDK's name
+        return list(self.orders.values())
+
+
+@pytest.fixture
+def client() -> FakeClient:
+    return FakeClient()
+
+
+@pytest.fixture
+def broker(client: FakeClient) -> AlpacaBroker:
+    return AlpacaBroker(client=client)
+
+
+def an_order(symbol: str = "AAPL.US", side: OrderSide = OrderSide.BUY, qty: str = "3") -> Order:
+    return Order(
+        symbol=Symbol(symbol),
+        side=side,
+        quantity=Decimal(qty),
+        client_order_id=ClientOrderId("q20260102-abc123"),
+        order_type=OrderType.MARKET,
+    )
+
+
+# -- the contract -----------------------------------------------------------
+
+
+def test_it_satisfies_the_broker_protocol(broker: AlpacaBroker):
+    assert isinstance(broker, Broker)
+
+
+def test_credentials_are_required_when_no_client_is_injected():
+    with pytest.raises(ValueError, match="api key"):
+        AlpacaBroker()
+
+
+def test_paper_is_the_default(broker: AlpacaBroker):
+    """Going live must be a deliberate argument, not a config typo."""
+    assert broker.name == "alpaca-paper"
+    assert AlpacaBroker(client=FakeClient(), paper=False).name == "alpaca-live"
+
+
+# -- symbols ----------------------------------------------------------------
+
+
+def test_symbols_round_trip_across_the_boundary():
+    """The journal compares these against strategy output, so it must be exact."""
+    for symbol in ("AAPL.US", "BRK-B.US", "SPY.US"):
+        assert from_venue_symbol(to_venue_symbol(Symbol(symbol))) == Symbol(symbol)
+
+    assert to_venue_symbol(Symbol("AAPL.US")) == "AAPL"
+    assert from_venue_symbol("AAPL") == Symbol("AAPL.US")
+
+
+def test_positions_come_back_in_the_project_convention(client: FakeClient, broker: AlpacaBroker):
+    client.positions = [FakePosition(symbol="AAPL", qty="2.5", avg_entry_price="190.25")]
+    positions = broker.get_positions()
+
+    assert set(positions) == {Symbol("AAPL.US")}
+    assert positions[Symbol("AAPL.US")].quantity == Decimal("2.5")
+    assert positions[Symbol("AAPL.US")].avg_price == Decimal("190.25")
+
+
+def test_a_flat_position_is_not_reported_as_held(client: FakeClient, broker: AlpacaBroker):
+    """A zero row would read as drift against a journal that says nothing."""
+    client.positions = [FakePosition(symbol="AAPL", qty="0", avg_entry_price="190.25")]
+    assert broker.get_positions() == {}
+
+
+def test_money_is_parsed_through_str_not_float(client: FakeClient, broker: AlpacaBroker):
+    client.account = FakeAccount(equity="10000.10", cash="0.10")
+    # Decimal(0.1) is 0.1000000000000000055511151231257827.
+    assert broker.get_cash() == Decimal("0.10")
+    assert broker.get_equity() == Decimal("10000.10")
+
+
+# -- idempotency ------------------------------------------------------------
+
+
+def test_resubmitting_the_same_order_does_not_place_a_second(
+    client: FakeClient, broker: AlpacaBroker
+):
+    """Standing rule 6. A retry after a timeout must not double-fill."""
+    order = an_order()
+    first = broker.submit(order)
+    second = broker.submit(order)
+
+    assert first == second
+    assert len(client.submitted) == 1, "the retry reached the venue"
+
+
+def test_reusing_an_id_for_different_terms_is_an_error(client: FakeClient, broker: AlpacaBroker):
+    """Not a retry — a bug in id derivation, and it must be loud."""
+    broker.submit(an_order(qty="3"))
+    with pytest.raises(DuplicateOrderError, match="exists at the venue"):
+        broker.submit(an_order(qty="9"))
+    assert len(client.submitted) == 1
+
+
+def test_get_order_id_reports_absence_rather_than_raising(broker: AlpacaBroker):
+    """Reconciliation asks this about orders that may never have landed."""
+    assert broker.get_order_id(ClientOrderId("never-sent")) is None
+
+
+def test_get_order_id_finds_a_landed_order(broker: AlpacaBroker):
+    order = an_order()
+    venue_id = broker.submit(order)
+    assert broker.get_order_id(order.client_order_id) == venue_id
+
+
+# -- venue constraints ------------------------------------------------------
+
+
+def test_orders_are_day_only(client: FakeClient, broker: AlpacaBroker):
+    """Fractional orders reject any other time in force."""
+    broker.submit(an_order())
+    assert str(client.submitted[0].time_in_force).lower().endswith("day")
+
+
+def test_fractional_quantities_survive_to_the_venue(client: FakeClient, broker: AlpacaBroker):
+    """At $200 a whole-share order is often the entire account."""
+    broker.submit(an_order(qty="0.123456789"))
+    assert client.submitted[0].qty == pytest.approx(0.123456789)
+
+
+def test_quantity_is_rounded_to_the_venue_precision(client: FakeClient, broker: AlpacaBroker):
+    broker.submit(an_order(qty="0.1234567891234"))
+    sent = Decimal(str(client.submitted[0].qty))
+    assert sent == sent.quantize(Decimal(1).scaleb(-MAX_FRACTIONAL_DECIMALS))
+
+
+def test_a_limit_order_carries_its_price_to_the_venue(client: FakeClient, broker: AlpacaBroker):
+    """Landscape 6.2: retail limit orders cost ~10bp less than marketable ones.
+
+    A limit order with no price cannot be constructed at all — ``Order`` rejects
+    it — so the adapter's own guard is a backstop rather than the enforcement.
+    """
+    with pytest.raises(ValueError, match="limit_price"):
+        Order(
+            symbol=Symbol("AAPL.US"),
+            side=OrderSide.BUY,
+            quantity=Decimal("1"),
+            client_order_id=ClientOrderId("q-limit"),
+            order_type=OrderType.LIMIT,
+        )
+
+    broker.submit(
+        Order(
+            symbol=Symbol("AAPL.US"),
+            side=OrderSide.BUY,
+            quantity=Decimal("1"),
+            client_order_id=ClientOrderId("q-limit"),
+            order_type=OrderType.LIMIT,
+            limit_price=Decimal("190.50"),
+        )
+    )
+    assert client.submitted[0].limit_price == pytest.approx(190.50)
+
+
+def test_fractionability_is_checked_not_assumed(client: FakeClient, broker: AlpacaBroker):
+    client.asset = FakeAsset(fractionable=False)
+    assert not broker.is_fractionable(Symbol("BRK-A.US"))
+
+
+# -- errors: "no" versus "I don't know" -------------------------------------
+
+
+def test_insufficient_funds_is_a_rejection(client: FakeClient, broker: AlpacaBroker):
+    client.raise_on_submit = VenueError("insufficient buying power", 403)
+    with pytest.raises(InsufficientFundsError):
+        broker.submit(an_order())
+
+
+def test_a_4xx_is_a_rejection(client: FakeClient, broker: AlpacaBroker):
+    client.raise_on_submit = VenueError("asset not tradable", 422)
+    with pytest.raises(OrderRejectedError):
+        broker.submit(an_order())
+
+
+def test_a_5xx_is_not_a_rejection(client: FakeClient, broker: AlpacaBroker):
+    """The distinction the whole recovery design rests on.
+
+    A 500 or a timeout means the venue did not answer, so the order may or may
+    not exist. Mapping it to "rejected" would tell the journal the order will
+    never exist, and the position it opened would go unrecorded forever.
+    """
+    client.raise_on_submit = VenueError("internal server error", 500)
+    with pytest.raises(VenueError):
+        broker.submit(an_order())
+
+    client.raise_on_submit = TimeoutError("read timeout")
+    with pytest.raises(TimeoutError):
+        broker.submit(an_order())
+
+    # Neither was swallowed into a rejection.
+    assert not isinstance(client.raise_on_submit, OrderRejectedError)
+
+
+# -- fills ------------------------------------------------------------------
+
+
+def test_fills_are_reported_for_executed_orders(client: FakeClient, broker: AlpacaBroker):
+    client.orders["q-filled"] = FakeOrder(
+        id="venue-9",
+        client_order_id="q-filled",
+        symbol="AAPL",
+        side="OrderSide.BUY",
+        qty="2",
+        filled_qty="2",
+        filled_avg_price="190.50",
+        filled_at=EPOCH,
+    )
+    fills = broker.get_fills(EPOCH - timedelta(days=1))
+
+    assert len(fills) == 1
+    assert fills[0].symbol == Symbol("AAPL.US")
+    assert fills[0].quantity == Decimal("2")
+    assert fills[0].price == Decimal("190.50")
+    assert fills[0].side is OrderSide.BUY
+
+
+def test_unfilled_orders_produce_no_fill(client: FakeClient, broker: AlpacaBroker):
+    client.orders["q-open"] = FakeOrder(
+        id="venue-10", client_order_id="q-open", symbol="AAPL", side="OrderSide.BUY", qty="2"
+    )
+    assert broker.get_fills(EPOCH - timedelta(days=1)) == []
+
+
+def test_a_sell_fill_keeps_its_side(client: FakeClient, broker: AlpacaBroker):
+    client.orders["q-sold"] = FakeOrder(
+        id="venue-11",
+        client_order_id="q-sold",
+        symbol="AAPL",
+        side="OrderSide.SELL",
+        qty="2",
+        filled_qty="2",
+        filled_avg_price="191.00",
+        filled_at=EPOCH,
+    )
+    assert broker.get_fills(EPOCH - timedelta(days=1))[0].side is OrderSide.SELL

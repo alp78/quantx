@@ -46,6 +46,7 @@ from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, run_portfolio
 from quant.research.tax import assess_safe_harbour
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quant.strategies.targets import StopPolicy
 from quant.types import Symbol, Timeframe
 
 UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
@@ -108,6 +109,7 @@ def to_monthly(equity: pd.Series) -> pd.Series:
 
 
 def main() -> int:
+    policy = StopPolicy.EVALUATED if "--evaluated" in sys.argv[1:] else StopPolicy.RESTING
     years = [a for a in sys.argv[1:] if a.isdigit()]
     start = datetime(int(years[0]) if years else 1995, 1, 1, tzinfo=UTC)
 
@@ -125,7 +127,7 @@ def main() -> int:
         raise SystemExit("no symbols in the store — run scripts/build_universe.py first")
 
     panel = Panel.from_bars(bars)
-    logger.info("{}", panel)
+    logger.info("{} | stop policy {}", panel, policy.value)
 
     frame = store.read("eodhd", BENCHMARK, Timeframe.D1, since=start, until=END)
     if frame.empty:
@@ -142,6 +144,7 @@ def main() -> int:
             benchmark=benchmark,
             initial_equity=INITIAL_EQUITY,
             warmup=WARMUP,
+            stop_policy=policy,
         )
 
     return report(results["System 1"], results["System 4"])

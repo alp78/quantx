@@ -167,6 +167,35 @@ Never do this to `state/`.
 
 ---
 
+## 4b. Going live on Alpaca
+
+The venue is chosen per run and paper is the default. **Two independent
+switches must agree before a real order can leave this machine:**
+
+```bash
+.quant/bin/python -m quant.run_cycle --venue alpaca --strategy 4   # paper
+```
+
+That is still paper. Live also requires `ALPACA_PAPER=false` in `.env`. One
+typo is not enough to send a real order, which is the point.
+
+Credentials live in `.env` (gitignored) as `ALPACA_API_KEY` and
+`ALPACA_SECRET_KEY`, and are held as `SecretStr` so they cannot be logged by
+accident. Before enabling live keys, at the venue: **withdrawals off,
+IP-allowlisted, separate keys per environment.**
+
+**No stop order is ever sent.** Alpaca will not hold a bracket or OCO stop on a
+fractional position, so stops are evaluated by this process at the close and
+executed at the next open — `--stop-policy evaluated`, which is also the
+better-performing policy. It follows that **if this process does not run, your
+stops do not exist.** A missed cycle is not neutral; check the timer.
+
+> **Not yet rehearsed against the real venue.** The adapter is tested against a
+> fake and has never seen Alpaca. Before real money: run it on paper for a full
+> cycle, confirm fills reconcile, and add a line to the rehearsal log in §7.
+
+---
+
 ## 5. Outage
 
 If the venue is unreachable, the correct behaviour is to **do nothing**. Missing

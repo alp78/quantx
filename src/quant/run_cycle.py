@@ -35,6 +35,7 @@ from loguru import logger
 from quant.config import settings
 from quant.data.bulk import load_universe
 from quant.data.store import BarStore
+from quant.execution.alpaca import AlpacaBroker
 from quant.execution.broker import Broker
 from quant.execution.cycle import TradingCycle, target_to_orders
 from quant.execution.journal import OrderJournal
@@ -158,14 +159,26 @@ def plan_targets(
 def build_broker(venue: str, state_dir: Path) -> Broker:
     if venue == "paper":
         return PaperBroker(state_path=state_dir / "paper" / "broker.json")
-    # Live venues are not wired up. See the note in the module docstring of
-    # scripts/flatten.py: a venue this process cannot reach is worse than none.
+    if venue == "alpaca":
+        if settings.alpaca_api_key is None or settings.alpaca_secret_key is None:
+            raise SystemExit(
+                "ALPACA_API_KEY and ALPACA_SECRET_KEY are not set. Put them in "
+                ".env, which is gitignored — never in code or a committed file."
+            )
+        return AlpacaBroker(
+            settings.alpaca_api_key.get_secret_value(),
+            settings.alpaca_secret_key.get_secret_value(),
+            # Two independent switches have to agree before a real order can be
+            # sent: --venue alpaca and ALPACA_PAPER=false. One typo is not
+            # enough.
+            paper=settings.alpaca_paper,
+        )
     raise SystemExit(f"venue {venue!r} is not wired up")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--venue", default="paper")
+    parser.add_argument("--venue", choices=("paper", "alpaca"), default="paper")
     parser.add_argument("--state-dir", type=Path, default=settings.state_dir)
     parser.add_argument("--targets", type=Path, default=None)
     parser.add_argument(

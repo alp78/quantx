@@ -42,6 +42,7 @@ from quant.research.panel import Panel
 from quant.research.permutation import PermutationResult, panel_permutation_test
 from quant.research.portfolio import run_portfolio
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quant.strategies.targets import StopPolicy
 from quant.types import Symbol, Timeframe
 
 UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
@@ -66,6 +67,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start", type=int, default=1995)
     parser.add_argument("--statistic", choices=("cagr", "sharpe"), default="cagr")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--stop-policy",
+        choices=[s.value for s in StopPolicy],
+        default=StopPolicy.RESTING.value,
+        help="must match the policy you intend to trade. A test run under a "
+        "policy you will not use measures a different system.",
+    )
     parser.add_argument(
         "--neutralise-drift",
         action="store_true",
@@ -121,6 +129,7 @@ def main() -> int:
             benchmark=benchmark,
             initial_equity=INITIAL_EQUITY,
             warmup=WARMUP,
+            stop_policy=StopPolicy(args.stop_policy),
         )
         if args.statistic == "sharpe":
             return sharpe(result.returns, EQUITY_PERIODS)
@@ -143,6 +152,7 @@ def report(outcome: PermutationResult, panel: Panel, args: argparse.Namespace) -
     print(f"\n{'=' * 62}")
     null = "drift-neutral" if args.neutralise_drift else "drift-preserving"
     print(f"  PERMUTATION TEST — System {args.system}, {args.statistic}, {null} null")
+    print(f"  stop policy: {args.stop_policy}")
     print(f"{'=' * 62}")
     print(f"  symbols            {panel.n_symbols:>12,}")
     print(f"  bars               {panel.n_bars:>12,}")
