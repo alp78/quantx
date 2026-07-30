@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -51,6 +52,7 @@ from quant.strategies.targets import PositionState, StopPolicy
 from quant.types import Symbol, Timeframe
 
 __all__ = [
+    "FRACTIONAL_LOT",
     "MAX_BAR_AGE",
     "STRATEGIES",
     "TRADED_SYSTEM",
@@ -86,6 +88,15 @@ TRADED_SYSTEM = "4"
 #: beyond that is an outage, and RUNBOOK section 5 says the correct response to
 #: an outage is to do nothing.
 MAX_BAR_AGE = timedelta(days=4)
+
+#: Smallest fraction of a share to plan, matching Alpaca's nine decimal places.
+#:
+#: This is what makes a $200 account behave like the backtest. Across ten slots
+#: each position is about $20, so whole-share sizing floors every candidate
+#: above $20 a share to zero units and the system places no orders at all —
+#: silently, every night. Measured: at $200 with whole shares, no entry; with
+#: this, 0.222 units of a $90 stock.
+FRACTIONAL_LOT = 1e-9
 
 WARMUP = 250
 BENCHMARK = Symbol("SPY.US")
@@ -139,6 +150,28 @@ def check_freshness(panel: Panel, *, now: datetime, max_age: timedelta = MAX_BAR
     logger.info("last bar {:%Y-%m-%d}, {} day(s) old", last, age.days)
 
 
+def _lot_sizer(broker: Broker) -> Callable[[Symbol], float] | None:
+    """Ask the venue what increment each symbol trades in.
+
+    Returns ``None`` for a broker that cannot answer, which leaves the planner
+    on ``rules.lot_size``. The paper broker is that case.
+
+    A symbol the venue will not open returns ``0.0``, which the planner reads
+    as "skip and keep the slot" rather than "size it to zero".
+    """
+    asset = getattr(broker, "asset", None)
+    if asset is None:
+        return None
+
+    def lot_size(symbol: Symbol) -> float:
+        info = asset(symbol)
+        if not info.can_open:
+            return 0.0
+        return FRACTIONAL_LOT if info.fractionable else 1.0
+
+    return lot_size
+
+
 def plan_targets(
     strategy: PortfolioStrategy,
     panel: Panel,
@@ -165,7 +198,12 @@ def plan_targets(
             "(RUNBOOK section 4)."
         )
 
-    planner = SystemPlanner(strategy=strategy, rules=rules_for(strategy), stop_policy=stop_policy)
+    planner = SystemPlanner(
+        strategy=strategy,
+        rules=rules_for(strategy, lot_size=FRACTIONAL_LOT),
+        stop_policy=stop_policy,
+        lot_size_for=_lot_sizer(broker),
+    )
     plan = planner.plan(
         panel,
         panel.n_bars - 1,

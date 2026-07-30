@@ -71,6 +71,7 @@ _GIT_TIMEOUT = 10.0
 #: parquet as a well-formed frame rather than a zero-column one the reader
 #: cannot interpret.
 _TRADE_COLUMNS = (
+    "symbol",
     "entry_time",
     "exit_time",
     "entry_price",
@@ -78,6 +79,7 @@ _TRADE_COLUMNS = (
     "quantity",
     "costs",
     "pnl",
+    "exit_reason",
 )
 
 _RECORD_FILE = "run.json"
@@ -215,17 +217,36 @@ def metrics_of(summary: Any) -> dict[str, float]:
     }
 
 
+def _attribute(trade: Any, *names: str, default: Any = None) -> Any:
+    """The first of ``names`` this trade has.
+
+    There are two round-trip types in this codebase and they do not agree on
+    names: :class:`~quant.research.engine.Trade` has a signed ``quantity`` and
+    no symbol, because the single-asset engine already knows which asset it is
+    running; :class:`~quant.research.portfolio.PortfolioTrade` has ``units``, a
+    ``symbol`` and an ``exit_reason``. Reading one shape and being handed the
+    other is how this function first failed, on a Test C run that had already
+    produced its result.
+    """
+    for name in names:
+        if hasattr(trade, name):
+            return getattr(trade, name)
+    return default
+
+
 def trades_frame(trades: Iterable[Any]) -> pd.DataFrame:
     """Round trips as a frame, with fixed columns even when there are none."""
     rows = [
         {
+            "symbol": str(_attribute(trade, "symbol", default="")),
             "entry_time": trade.entry_time,
             "exit_time": trade.exit_time,
             "entry_price": trade.entry_price,
             "exit_price": trade.exit_price,
-            "quantity": trade.quantity,
+            "quantity": float(_attribute(trade, "quantity", "units", default=0.0)),
             "costs": trade.costs,
             "pnl": trade.pnl,
+            "exit_reason": str(_attribute(trade, "exit_reason", default="")),
         }
         for trade in trades
     ]

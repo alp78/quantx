@@ -1,0 +1,142 @@
+"""Position sizing, and the lot size that makes a small account work.
+
+The defect these pin was invisible in every existing test, because every
+existing test runs at $100,000 where whole-share sizing is fine. At $200 across
+ten slots each position is about $20, so a whole-share lot floors every
+candidate above $20 a share to zero units — and the system places no orders,
+with no error and no log line, every night.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from quant.execution.plan import rules_for
+from quant.run_cycle import FRACTIONAL_LOT
+from quant.strategies.bensdorp import LongTrendLowVolatility
+from quant.strategies.targets import Quote, plan_entries
+from quant.types import Symbol
+
+A = Symbol("AAA.US")
+B = Symbol("BBB.US")
+
+
+def quote(price: float) -> Quote:
+    return Quote(open=price, high=price, low=price, close=price, is_final=True)
+
+
+def plan(
+    equity: float,
+    *,
+    lot: float = 1.0,
+    lot_size_for=None,
+    ranked: list[Symbol] | None = None,
+    prices: dict[Symbol, float] | None = None,
+):
+    strategy = LongTrendLowVolatility()
+    ranked = ranked or [A]
+    prices = prices or {A: 90.0}
+    return plan_entries(
+        ranked,
+        {},
+        {s: quote(p) for s, p in prices.items()},
+        {s: p * 0.9 for s, p in prices.items()},
+        equity=equity,
+        cash=equity,
+        rules=rules_for(strategy, lot_size=lot),
+        lot_size_for=lot_size_for,
+    )
+
+
+# -- the defect --------------------------------------------------------------
+
+
+def test_a_small_account_places_nothing_on_whole_share_lots():
+    """The bug, stated as a test. No error — just an empty list."""
+    assert plan(200.0, lot=1.0) == []
+
+
+def test_a_small_account_trades_on_fractional_lots():
+    """Fractional trading is why this project is on Alpaca and not IBKR."""
+    entries = plan(200.0, lot=FRACTIONAL_LOT)
+    assert len(entries) == 1
+    # 10% of $200 is a $20 slot; $20 of a $90 stock is 0.222 units.
+    assert entries[0].units * 90.0 == pytest.approx(20.0, abs=0.01)
+
+
+def test_a_large_account_is_unaffected_by_the_lot_size():
+    """Which is exactly why the paper account at $100,000 hid this."""
+    whole = plan(100_000.0, lot=1.0)
+    fractional = plan(100_000.0, lot=FRACTIONAL_LOT)
+    assert whole[0].units == pytest.approx(fractional[0].units, rel=0.01)
+
+
+# -- per-symbol lot sizes ----------------------------------------------------
+
+
+def test_lot_size_for_overrides_the_rule():
+    """AKO.A is tradable and whole-share only; AAPL is nine decimal places."""
+    entries = plan(200.0, lot=FRACTIONAL_LOT, lot_size_for=lambda _s: 1.0)
+    assert entries == []
+
+
+def test_an_unopenable_symbol_is_skipped_and_its_slot_reused():
+    """A 404 at the venue must cost a candidate, not a slot.
+
+    Our universe carries names Alpaca does not list at all. Sizing one to zero
+    and moving on would be right; consuming the slot would quietly shrink the
+    book by one position for the whole cycle.
+    """
+    entries = plan(
+        200.0,
+        lot=FRACTIONAL_LOT,
+        lot_size_for=lambda s: 0.0 if s == A else FRACTIONAL_LOT,
+        ranked=[A, B],
+        prices={A: 90.0, B: 50.0},
+    )
+    assert [e.symbol for e in entries] == [B]
+
+
+def test_a_whole_share_symbol_is_skipped_when_the_slot_cannot_afford_one():
+    """$20 cannot buy a share of a $90 stock, so the next candidate gets it."""
+    entries = plan(
+        200.0,
+        lot=FRACTIONAL_LOT,
+        lot_size_for=lambda s: 1.0 if s == A else FRACTIONAL_LOT,
+        ranked=[A, B],
+        prices={A: 90.0, B: 50.0},
+    )
+    assert [e.symbol for e in entries] == [B]
+
+
+def test_a_whole_share_symbol_is_taken_when_it_fits():
+    entries = plan(
+        100_000.0,
+        lot=FRACTIONAL_LOT,
+        lot_size_for=lambda s: 1.0 if s == A else FRACTIONAL_LOT,
+        ranked=[A],
+        prices={A: 90.0},
+    )
+    assert entries[0].units == pytest.approx(round(entries[0].units))
+
+
+# -- invariants that must survive the change ---------------------------------
+
+
+def test_sizing_still_rounds_down_never_up():
+    """Rounding up sizes above the risk the strategy asked for."""
+    entries = plan(10_000.0, lot=1.0)
+    assert entries[0].units == float(int(entries[0].units))
+
+
+def test_cash_is_still_spent_down_across_candidates():
+    """Sizing each candidate against the full balance plans an unpayable book."""
+    prices = {Symbol(f"S{i}.US"): 50.0 for i in range(10)}
+    entries = plan(
+        1_000.0,
+        lot=FRACTIONAL_LOT,
+        ranked=list(prices),
+        prices=prices,
+    )
+    spent = sum(e.units * 50.0 for e in entries)
+    assert spent <= 1_000.0

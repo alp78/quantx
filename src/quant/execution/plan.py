@@ -26,7 +26,7 @@ decide *when* to run — the caller supplies the bar.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -127,6 +127,13 @@ class SystemPlanner:
     strategy: PortfolioStrategy
     rules: SizingRules
     stop_policy: StopPolicy = StopPolicy.RESTING
+    lot_size_for: Callable[[Symbol], float] | None = None
+    """Per-symbol tradeable increment, when the venue's differs by symbol.
+
+    ``None`` uses ``rules.lot_size`` for everything, which is what a backtest
+    wants: historical fractionability is not in the data, so a backtest can
+    only assume one rule for the whole panel. Live, this is the venue's answer.
+    """
 
     def plan(
         self,
@@ -172,6 +179,7 @@ class SystemPlanner:
             equity=equity,
             cash=cash,
             rules=self.rules,
+            lot_size_for=self.lot_size_for,
             exiting=exiting,
         )
 

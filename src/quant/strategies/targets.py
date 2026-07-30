@@ -36,7 +36,7 @@ implementation detail. Both are implemented here so the cost can be measured.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -242,8 +242,22 @@ def plan_entries(
     cash: float,
     rules: SizingRules,
     exiting: Collection[Symbol] = (),
+    lot_size_for: Callable[[Symbol], float] | None = None,
 ) -> list[Entry]:
     """Size the best candidates into the free slots.
+
+    ``lot_size_for`` overrides :attr:`SizingRules.lot_size` per symbol, because
+    tradeability is not uniform: Alpaca will sell a nine-decimal fraction of
+    ``AAPL`` and only whole shares of ``AKO.A``. It is a callable rather than a
+    mapping so the venue is asked only about candidates that survive the
+    cheaper filters — a few dozen a cycle, against thousands of ranked names.
+
+    **The lot size is what makes a small account work at all.** At $200 across
+    ten slots each position is about $20, so whole-share sizing floors every
+    candidate above $20 a share to zero and the system silently places no
+    orders — no error, no warning, an empty entry list every night. Fractional
+    trading is the reason this project is on Alpaca rather than IBKR, and this
+    argument is where that choice takes effect.
 
     ``exiting`` names positions that have been decided out but not yet
     executed. They still **occupy** their symbol — re-entering one in the same
@@ -291,12 +305,18 @@ def plan_entries(
             risk_fraction=rules.risk_fraction,
             max_position_fraction=rules.max_position_fraction,
         )
+        lot = rules.lot_size if lot_size_for is None else lot_size_for(symbol)
+        if lot <= 0:
+            # The venue will not trade this symbol at all. Skipping keeps the
+            # slot open for the next candidate rather than losing it.
+            continue
+
         # Round down to a whole lot, never up: rounding up sizes above the risk
         # the strategy asked for, which is the one direction that must never
         # happen silently. Below one lot there is no trade to make.
-        lots = int(min(raw, available / price) / rules.lot_size)
-        units = lots * rules.lot_size
-        if units < rules.lot_size:
+        lots = int(min(raw, available / price) / lot)
+        units = lots * lot
+        if units < lot:
             continue
 
         available -= units * price

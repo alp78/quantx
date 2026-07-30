@@ -17,6 +17,7 @@ import pytest
 
 from quant.research.engine import Trade
 from quant.research.metrics import PerformanceSummary
+from quant.research.portfolio import PortfolioTrade
 from quant.research.runs import (
     UNKNOWN_COMMIT,
     Provenance,
@@ -27,6 +28,7 @@ from quant.research.runs import (
     run_id_for,
     trades_frame,
 )
+from quant.types import Symbol
 
 CLEAN = Provenance(commit="a" * 40, dirty=False)
 DIRTY = Provenance(commit="a" * 40, dirty=True)
@@ -227,6 +229,7 @@ def test_an_empty_trade_list_still_has_columns():
     """A zero-column frame would break every reader downstream."""
     frame = trades_frame([])
     assert list(frame.columns) == [
+        "symbol",
         "entry_time",
         "exit_time",
         "entry_price",
@@ -234,7 +237,35 @@ def test_an_empty_trade_list_still_has_columns():
         "quantity",
         "costs",
         "pnl",
+        "exit_reason",
     ]
+
+
+def test_both_round_trip_types_can_be_stored():
+    """The failure this pins cost a completed Test C run.
+
+    ``Trade`` carries a signed ``quantity`` and no symbol; ``PortfolioTrade``
+    carries ``units``, a symbol and an exit reason. Reading only the first
+    shape raised ``AttributeError`` after the backtest had already finished.
+    """
+    portfolio_trade = PortfolioTrade(
+        symbol=Symbol("AAPL.US"),
+        entry_time=pd.Timestamp("2020-01-01", tz="UTC"),
+        exit_time=pd.Timestamp("2020-03-01", tz="UTC"),
+        entry_bar=0,
+        exit_bar=42,
+        entry_price=100.0,
+        exit_price=110.0,
+        units=5.0,
+        costs=2.0,
+        pnl=50.0,
+        exit_reason="stop",
+    )
+    frame = trades_frame([_trade(), portfolio_trade])
+
+    assert list(frame["quantity"]) == pytest.approx([5.0, 5.0])
+    assert list(frame["symbol"]) == ["", "AAPL.US"]
+    assert list(frame["exit_reason"]) == ["", "stop"]
 
 
 def test_a_half_written_record_is_never_left_behind(store: RunStore, fixed_provenance):
