@@ -74,6 +74,24 @@ CREATE TABLE IF NOT EXISTS fills (
     timestamp       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS fills_order ON fills (client_order_id);
+
+-- Peak equity has to outlive the process or the kill switch is decorative:
+-- with peak taken as *current* equity the drawdown is always zero and no
+-- threshold can ever be crossed. Observed as a 72% drawdown reporting NORMAL
+-- and the system trying to buy more.
+CREATE TABLE IF NOT EXISTS equity (
+    observed_at TEXT PRIMARY KEY,
+    equity      TEXT NOT NULL
+);
+
+-- Positions this process did not create and is not responsible for. Without a
+-- baseline every unexplained position is reported as drift on every cycle
+-- forever, and permanent warnings are warnings nobody reads.
+CREATE TABLE IF NOT EXISTS baseline (
+    symbol      TEXT PRIMARY KEY,
+    quantity    TEXT NOT NULL,
+    accepted_at TEXT NOT NULL
+);
 """
 
 
@@ -234,6 +252,15 @@ class OrderJournal:
         average = notional / quantity if quantity else None
         state = OrderState.FILLED if quantity >= record.quantity else OrderState.PARTIAL
 
+        if quantity > record.quantity:
+            logger.error(
+                "OVERFILL on {}: venue filled {} against an order for {}. This needs a "
+                "human — it means a duplicate reached the venue or the venue erred.",
+                fill.client_order_id,
+                quantity,
+                record.quantity,
+            )
+
         self.update(
             fill.client_order_id,
             state,
@@ -310,6 +337,70 @@ class OrderJournal:
             ) as cursor,
         ):
             return [self._to_record(r) for r in cursor.fetchall()]
+
+    # -- equity -----------------------------------------------------------
+
+    def record_equity(self, equity: Decimal, *, at: datetime | None = None) -> None:
+        """Append an equity observation. One per cycle is enough."""
+        moment = at or datetime.now(UTC)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO equity (observed_at, equity) VALUES (?,?)",
+                (moment.isoformat(), str(equity)),
+            )
+
+    def peak_equity(self, *, at_least: Decimal | None = None) -> Decimal | None:
+        """Highest equity ever recorded, which is what drawdown is measured from.
+
+        Returns ``None`` on an empty history so a caller can tell "no peak yet"
+        from "peak of zero". ``at_least`` folds in a value not yet written,
+        which is how the current cycle's equity participates in its own peak.
+        """
+        with (
+            self._connect() as conn,
+            closing(conn.execute("SELECT equity FROM equity")) as cursor,
+        ):
+            values = [Decimal(row["equity"]) for row in cursor.fetchall()]
+        if at_least is not None:
+            values.append(at_least)
+        return max(values) if values else None
+
+    def equity_history(self) -> list[tuple[datetime, Decimal]]:
+        with (
+            self._connect() as conn,
+            closing(
+                conn.execute("SELECT observed_at, equity FROM equity ORDER BY observed_at")
+            ) as cursor,
+        ):
+            return [
+                (datetime.fromisoformat(r["observed_at"]), Decimal(r["equity"]))
+                for r in cursor.fetchall()
+            ]
+
+    # -- baseline ---------------------------------------------------------
+
+    def set_baseline(self, positions: dict[Symbol, Decimal]) -> None:
+        """Accept these positions as not this process's doing.
+
+        Deliberately explicit — nothing calls this automatically. Adopting a
+        baseline silently would turn "something moved the account" into
+        "everything is fine", which is the one conclusion that must never be
+        reached without a human.
+        """
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM baseline")
+            conn.executemany(
+                "INSERT INTO baseline (symbol, quantity, accepted_at) VALUES (?,?,?)",
+                [(str(s), str(q), now) for s, q in positions.items()],
+            )
+
+    def baseline(self) -> dict[Symbol, Decimal]:
+        with (
+            self._connect() as conn,
+            closing(conn.execute("SELECT symbol, quantity FROM baseline")) as cursor,
+        ):
+            return {Symbol(r["symbol"]): Decimal(r["quantity"]) for r in cursor.fetchall()}
 
     # -- cycles -----------------------------------------------------------
 

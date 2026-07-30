@@ -26,7 +26,7 @@ is the question actually asked in practice.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from loguru import logger
@@ -39,7 +39,11 @@ from quant.execution.state import OrderState
 from quant.risk.kill_switch import KillSwitch, KillSwitchState, TradingState
 from quant.types import ClientOrderId, Order, OrderSide, OrderType, Symbol
 
-__all__ = ["CycleReport", "Decision", "TradingCycle", "target_to_orders"]
+__all__ = ["FILL_LOOKBACK", "CycleReport", "Decision", "TradingCycle", "target_to_orders"]
+
+#: How far back to ask for fills when nothing is outstanding. Only has to cover
+#: the gap since the last cycle; fills are idempotent, so overlapping is free.
+FILL_LOOKBACK = timedelta(days=7)
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,9 +146,24 @@ class TradingCycle:
         reconciliation = reconcile(self.journal, self.broker)
 
         # 2. Risk, once, before any order exists.
+        #
+        # The peak must come from the *journal*, not from this moment. Taking
+        # the current equity as the peak makes the drawdown identically zero and
+        # the kill switch decorative: observed as a 72% drawdown reporting
+        # NORMAL while the system tried to buy more. `peak_equity` remains an
+        # override for tests and for seeding a fresh journal from a known peak.
         equity = self.broker.get_equity()
-        peak = max(peak_equity or equity, equity)
+        self.journal.record_equity(equity)
+        peak = self.journal.peak_equity(at_least=max(peak_equity or equity, equity))
+        assert peak is not None  # equity was just recorded
         state = self.kill_switch.evaluate(float(equity), float(peak))
+        logger.info(
+            "equity {} against peak {} — drawdown {:.2%}, {}",
+            equity,
+            peak,
+            state.drawdown,
+            state.state.name,
+        )
         report = CycleReport(cycle_id=cycle_id, reconciliation=reconciliation, kill_switch=state)
 
         if state.state is TradingState.FLATTEN:
@@ -159,6 +178,14 @@ class TradingCycle:
         return report
 
     # -- internals --------------------------------------------------------
+
+    def _fill_window(self) -> datetime:
+        """Far enough back to cover every order that could still fill."""
+        unresolved = self.journal.unresolved()
+        if not unresolved:
+            return datetime.now(UTC) - FILL_LOOKBACK
+        oldest = min(record.created_at for record in unresolved)
+        return oldest - timedelta(minutes=5)  # margin for clock skew at the venue
 
     def _held(self) -> dict[Symbol, Decimal]:
         return {s: p.quantity for s, p in self.broker.get_positions().items()}
@@ -260,8 +287,15 @@ class TradingCycle:
             )
 
     def collect_fills(self, since: datetime | None = None) -> int:
-        """Fold venue fills into the journal. Returns how many were applied."""
-        moment = since or datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        """Fold venue fills into the journal. Returns how many were applied.
+
+        The default window reaches back to the oldest order still awaiting
+        resolution, not to midnight. A cycle runs after the close and can be
+        restarted the next morning; a midnight default would then never see its
+        own fills, and those orders would sit in ``SUBMITTED`` permanently while
+        the position they created went unrecorded.
+        """
+        moment = since or self._fill_window()
         applied = 0
         for fill in self.broker.get_fills(moment):
             if self.journal.get(fill.client_order_id) is None:

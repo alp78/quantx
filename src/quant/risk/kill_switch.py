@@ -78,6 +78,23 @@ class KillSwitch:
                 f"{self.reduce_at}, {self.halt_entries_at}, {self.flatten_at}"
             )
 
+    @classmethod
+    def from_max_drawdown(cls, limit: float) -> KillSwitch:
+        """All three thresholds from the one number that gets configured.
+
+        Overriding ``flatten_at`` alone leaves the other two at their defaults,
+        so any limit at or below the default 8% halt threshold raises at
+        construction — the entry point crashes for exactly the operator who set
+        a *tighter* limit than the default. Scaling all three keeps the ordering
+        valid for any limit.
+
+        Reduce at half the limit and halt entries at four fifths of it, so there
+        is room to slow down before stopping and stop before flattening.
+        """
+        if not 0 < limit <= 1:
+            raise ValueError(f"limit must be a fraction in (0, 1], got {limit}")
+        return cls(reduce_at=limit * 0.5, halt_entries_at=limit * 0.8, flatten_at=limit)
+
     def evaluate(self, equity: float, peak_equity: float) -> KillSwitchState:
         if peak_equity <= 0:
             raise ValueError(f"peak_equity must be positive, got {peak_equity}")

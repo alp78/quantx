@@ -21,7 +21,7 @@ from quant.execution.paper import PaperBroker
 from quant.execution.reconcile import reconcile
 from quant.execution.state import OrderState
 from quant.notify.telegram import TelegramNotifier, format_digest
-from quant.risk.kill_switch import KillSwitch
+from quant.risk.kill_switch import KillSwitch, TradingState
 from quant.run_cycle import load_targets, main
 from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Symbol
 
@@ -46,7 +46,7 @@ def an_order(symbol: str = "AAA", side: OrderSide = OrderSide.BUY, quantity: str
         symbol=Symbol(symbol),
         side=side,
         quantity=Decimal(quantity),
-        client_order_id=client_order_id("C1", "sys", Symbol(symbol), side),
+        client_order_id=client_order_id("manual", "outside", Symbol(symbol), side),
     )
 
 
@@ -467,3 +467,143 @@ def test_the_digest_stays_under_the_telegram_limit(journal: OrderJournal, broker
 def test_a_notifier_with_no_credentials_reports_failure_rather_than_raising():
     """Nothing in the notify path may raise into the trading path."""
     assert TelegramNotifier("", "").send("hello") is False
+
+
+# -- bugs found by auditing the execution path ------------------------------
+
+
+def test_the_kill_switch_trips_on_a_drawdown_from_a_previous_cycle(
+    journal: OrderJournal, broker: PaperBroker
+):
+    """The most serious bug in the codebase: peak equity was not persisted.
+
+    ``run`` took the peak as *current* equity, so the drawdown was identically
+    zero and no threshold could ever be crossed. Measured on the real entry
+    point: equity fell 10,000 -> 2,800, the switch reported NORMAL, and the
+    system tried to buy more. Standing rule 4 says the kill switch is checked
+    before every submission; it was checked and could not fire.
+    """
+    # A small account so the position actually dominates equity, as it would
+    # at ten positions of ten percent each.
+    small = PaperBroker(cash=Decimal("10000"), fee_rate=Decimal("0"), slippage_rate=Decimal("0"))
+    small.set_price(Symbol("AAA"), Decimal("100"))
+
+    switch = KillSwitch.from_max_drawdown(0.20)
+    cycle = cycle_for(journal, small, kill_switch=switch)
+
+    # Cycle one, at the peak.
+    first = cycle.run("C1", {Symbol("AAA"): Decimal(90)})
+    assert first.kill_switch.state is TradingState.NORMAL
+    assert journal.peak_equity() is not None
+
+    # The market takes the position down 90%.
+    small.set_price(Symbol("AAA"), Decimal("10"))
+
+    second = cycle.run("C2", {Symbol("AAA"): Decimal(200)})  # asks for more
+    assert second.kill_switch.drawdown > 0.20
+    assert second.kill_switch.state is TradingState.FLATTEN
+    assert not small.get_positions(), "the switch tripped but nothing was closed"
+
+
+def test_peak_equity_survives_a_new_journal_object(tmp_path: Path):
+    """A restart must not reset the peak, or every restart clears the switch."""
+    path = tmp_path / "orders.sqlite"
+    OrderJournal(path).record_equity(Decimal("10000"))
+    assert OrderJournal(path).peak_equity() == Decimal("10000")
+
+
+def test_peak_equity_is_the_maximum_not_the_latest(tmp_path: Path):
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    for value in ("100", "250", "180"):
+        journal.record_equity(Decimal(value), at=datetime(2026, 7, int(value[0]) + 1, tzinfo=UTC))
+    assert journal.peak_equity() == Decimal("250")
+    assert journal.peak_equity(at_least=Decimal("900")) == Decimal("900")
+
+
+@pytest.mark.parametrize("limit", [0.20, 0.10, 0.08, 0.05, 0.03, 1.0])
+def test_a_kill_switch_can_be_built_from_any_configured_limit(limit: float):
+    """Overriding ``flatten_at`` alone left the other two at their defaults, so
+    any limit at or below 8% raised at construction — crashing the entry point
+    for exactly the operator who chose a *tighter* limit than the default."""
+    switch = KillSwitch.from_max_drawdown(limit)
+    assert switch.reduce_at < switch.halt_entries_at < switch.flatten_at == limit
+    assert switch.evaluate(100.0 * (1 - limit), 100.0).state is TradingState.FLATTEN
+
+
+def test_a_nonsensical_limit_is_rejected():
+    for bad in (0.0, -0.1, 1.5):
+        with pytest.raises(ValueError, match="limit must be"):
+            KillSwitch.from_max_drawdown(bad)
+
+
+def test_fills_from_a_previous_day_are_still_collected(journal: OrderJournal, broker: PaperBroker):
+    """The window defaulted to today's midnight UTC.
+
+    A cycle runs after the close and can be restarted the next morning; with a
+    midnight default it would never see its own fills, and those orders would
+    sit in SUBMITTED forever while the position they created went unrecorded.
+    """
+    cycle = cycle_for(journal, broker)
+    report = cycle.run("C1", {Symbol("AAA"): Decimal(5)})
+    key = report.submitted[0]
+
+    # Backdate the order and its fill to before midnight.
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    with journal._connect() as conn:
+        conn.execute(
+            "UPDATE orders SET created_at = ? WHERE client_order_id = ?",
+            (yesterday.isoformat(), str(key)),
+        )
+    broker._fills = [
+        Fill(
+            order_id=OrderId("x"),
+            client_order_id=key,
+            symbol=Symbol("AAA"),
+            side=OrderSide.BUY,
+            quantity=Decimal(5),
+            price=Decimal(100),
+            fee=Decimal(0),
+            timestamp=yesterday,
+        )
+    ]
+
+    assert cycle.collect_fills() == 1, "yesterday's fill was outside the window"
+    record = journal.get(key)
+    assert record is not None
+    assert record.state is OrderState.FILLED
+
+
+def test_an_accepted_baseline_clears_drift(journal: OrderJournal, broker: PaperBroker):
+    """Drift used to be permanent: an unexplained position was reported every
+    cycle forever, and after being closed it inverted and was reported forever
+    after that. Permanent warnings are warnings nobody reads."""
+    broker.submit(an_order("AAA", OrderSide.BUY, "5"))  # never journalled
+    assert Symbol("AAA") in reconcile(journal, broker).drift
+
+    journal.set_baseline({Symbol("AAA"): Decimal(5)})
+    assert reconcile(journal, broker).ok
+
+
+def test_the_baseline_does_not_double_count_the_journals_own_orders(
+    journal: OrderJournal, broker: PaperBroker
+):
+    """Baselining the *whole* position rather than the residual would make the
+    journal's own fills count twice, hiding real drift afterwards."""
+    broker.submit(an_order("AAA", OrderSide.BUY, "5"))  # unexplained
+    cycle_for(journal, broker).run("C1", {Symbol("AAA"): Decimal(8)})  # buys 3 more
+    cycle_for(journal, broker).collect_fills()
+
+    residual = {Symbol("AAA"): Decimal(8) - journal.net_quantity().get(Symbol("AAA"), Decimal(0))}
+    journal.set_baseline({s: q for s, q in residual.items() if q != 0})
+    assert reconcile(journal, broker).ok
+
+    # A genuinely new unexplained position must still be caught.
+    broker.submit(
+        Order(
+            symbol=Symbol("BBB"),
+            side=OrderSide.BUY,
+            quantity=Decimal(2),
+            client_order_id=ClientOrderId("manual-bbb"),
+        )
+    )
+    assert Symbol("BBB") in reconcile(journal, broker).drift

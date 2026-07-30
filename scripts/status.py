@@ -31,6 +31,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--venue", default="paper")
     parser.add_argument(
+        "--accept-drift",
+        action="store_true",
+        help="record the venue's current positions as the baseline this process "
+        "is not responsible for. Explicit and deliberate: it turns 'something "
+        "moved the account' into 'this is expected', so only run it once you "
+        "know what moved it.",
+    )
+    parser.add_argument(
         "--state-dir",
         type=Path,
         default=settings.state_dir,
@@ -47,7 +55,7 @@ def main() -> int:
 
     equity, cash = broker.get_equity(), broker.get_cash()
     positions = broker.get_positions()
-    switch = KillSwitch(flatten_at=settings.kill_switch_max_drawdown_pct / 100.0)
+    switch = KillSwitch.from_max_drawdown(settings.kill_switch_max_drawdown_pct / 100.0)
 
     print(f"\n{'=' * 60}")
     print(f"  {broker.name.upper()}   equity {equity:,.2f}   cash {cash:,.2f}")
@@ -90,6 +98,25 @@ def main() -> int:
 
     terminal = sum(1 for r in journal.filled() if r.state is OrderState.FILLED)
     logger.info("{} filled order(s) on record", terminal)
+
+    if args.accept_drift:
+        # Baseline the *residual*, not the whole position: whatever the journal
+        # already explains stays explained, so accepting drift once does not
+        # double-count the orders this process placed itself.
+        journalled = journal.net_quantity()
+        residual = {
+            symbol: position.quantity - journalled.get(symbol, Decimal(0))
+            for symbol, position in positions.items()
+        }
+        residual = {s: q for s, q in residual.items() if q != 0}
+        journal.set_baseline(residual)
+        logger.warning(
+            "accepted {} position(s) as baseline: {}",
+            len(residual),
+            ", ".join(f"{s}={q}" for s, q in residual.items()) or "none",
+        )
+        return 0
+
     return 0 if report.ok else 1
 
 

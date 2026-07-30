@@ -113,13 +113,26 @@ the last `collect_fills`, or a genuine bug.
 `status.py` names the symbol and both quantities, and the venue's own trade
 history is authoritative for the "when".
 
-**Known limitation:** drift is reported by comparing the venue against the sum
-of the journal's own fills, so once a position exists that the journal never
-saw, the discrepancy is reported *forever* — including after the position is
-closed, when it inverts (`journal says -10, venue says none`). Observed during
-the rehearsal below. There is no "acknowledge" mechanism yet. Until there is,
-the workaround is to note the baseline by hand; do not silence the warning by
-deleting the journal.
+Once you know what caused it and have decided the position is not this
+process's to manage, record it as the baseline:
+
+```bash
+.quant/bin/python scripts/status.py --accept-drift
+```
+
+That stores the *residual* — the venue's position minus what the journal
+already explains — so accepting drift never double-counts orders the system
+placed itself, and a genuinely new unexplained position is still caught
+afterwards. It is deliberately a separate, explicit command: adopting a
+baseline turns "something moved the account" into "this is expected", which is
+the one conclusion that must never be reached automatically.
+
+### An order shows OVERFILL in the log
+
+The venue filled more than was ordered — a duplicate that got through, or a
+venue-side error. **This needs a human and does not resolve itself.** Check the
+venue's trade history against `state/orders.sqlite` before the next cycle; the
+extra quantity is a real position the system does not think it has.
 
 ### An order is stuck in `UNKNOWN`
 
@@ -133,6 +146,13 @@ unreachable; treat that as an outage (§5).
 `status.py` prints the state. `FLATTEN` means the next cycle will close
 everything by itself — that is the design, not a fault. Do not restart it with
 wider thresholds to "let it recover". The threshold was set when you were calm.
+
+Drawdown is measured against the **peak equity recorded in the journal**, not
+against the session's starting equity, so it survives restarts. That is what
+makes the switch able to fire at all — see §6 on why `state/` must not be
+deleted. If the journal is ever rebuilt, the peak resets to current equity and
+the switch is blind until a new peak is set; seed it deliberately with
+`--peak-equity` rather than letting it start from a drawdown.
 
 ### Data looks wrong
 

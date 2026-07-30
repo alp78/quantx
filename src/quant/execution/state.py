@@ -83,15 +83,23 @@ class OrderRecord:
             raise ValueError(f"quantity must be positive, got {self.quantity}")
         if self.filled_quantity < 0:
             raise ValueError(f"filled_quantity must not be negative, got {self.filled_quantity}")
-        if self.filled_quantity > self.quantity:
-            raise ValueError(
-                f"filled {self.filled_quantity} exceeds ordered {self.quantity} "
-                f"for {self.client_order_id}"
-            )
         for stamp in (self.created_at, self.updated_at):
             if stamp.tzinfo is None:
                 raise ValueError("timestamps must be timezone-aware")
 
     @property
     def remaining(self) -> Decimal:
-        return self.quantity - self.filled_quantity
+        return max(Decimal(0), self.quantity - self.filled_quantity)
+
+    @property
+    def is_overfilled(self) -> bool:
+        """The venue filled more than was asked for.
+
+        A real and serious event — a duplicate submission that got through, or a
+        venue-side error — and it needs a human. It is deliberately **not** a
+        constructor error: this record is read back from disk, and raising here
+        would mean one bad row makes the journal permanently unreadable, taking
+        reconciliation and ``status.py`` down with it. Bad persisted state must
+        be reportable, not fatal, or there is no way left to look at it.
+        """
+        return self.filled_quantity > self.quantity

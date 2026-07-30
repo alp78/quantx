@@ -74,6 +74,15 @@ def main(argv: list[str] | None = None) -> int:
         help="defaults to today's date. Re-running the same id is safe and "
         "sends nothing twice — that is the recovery path, not a workaround.",
     )
+    parser.add_argument(
+        "--peak-equity",
+        type=Decimal,
+        default=None,
+        help="seed the drawdown peak. Only needed on a fresh journal: the peak "
+        "normally comes from recorded equity history and survives restarts. "
+        "Starting a rebuilt journal mid-drawdown without this leaves the kill "
+        "switch blind until a new peak is set.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="decide but do not send")
     args = parser.parse_args(argv)
 
@@ -82,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
 
     broker = build_broker(args.venue, args.state_dir)
     journal = OrderJournal(args.state_dir / "orders.sqlite")
-    switch = KillSwitch(flatten_at=settings.kill_switch_max_drawdown_pct / 100.0)
+    switch = KillSwitch.from_max_drawdown(settings.kill_switch_max_drawdown_pct / 100.0)
 
     cycle = TradingCycle(journal=journal, broker=broker, kill_switch=switch, system=args.system)
 
@@ -97,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("dry run: {} order(s), reconciliation {}", len(planned), report)
         return 0 if report.ok else 1
 
-    report = cycle.run(cycle_id, targets)
+    report = cycle.run(cycle_id, targets, peak_equity=args.peak_equity)
     cycle.collect_fills()
 
     token = settings.telegram_bot_token

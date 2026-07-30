@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from loguru import logger
 
@@ -149,17 +150,27 @@ def _check_positions(journal: OrderJournal, broker: Broker, report: Reconciliati
     """
     positions: dict[Symbol, Position] = broker.get_positions()
     journalled = journal.net_quantity()
+    baseline = journal.baseline()
+
+    # Anything explicitly accepted as not this process's doing is added to what
+    # the journal accounts for. Without it a single unexplained position is
+    # reported on every cycle forever — and, once closed, inverts to a negative
+    # discrepancy and is reported forever after that. Permanent warnings are
+    # warnings nobody reads, which costs more than the noise itself.
+    expected_by_symbol = dict(journalled)
+    for symbol, quantity in baseline.items():
+        expected_by_symbol[symbol] = expected_by_symbol.get(symbol, Decimal(0)) + quantity
 
     for symbol, position in positions.items():
-        expected = journalled.get(symbol)
+        expected = expected_by_symbol.get(symbol)
         if expected != position.quantity:
             report.drift[symbol] = (
                 "none" if expected is None else str(expected),
                 str(position.quantity),
             )
 
-    for symbol, quantity in journalled.items():
-        if symbol not in positions:
+    for symbol, quantity in expected_by_symbol.items():
+        if symbol not in positions and quantity != 0:
             report.drift[symbol] = (str(quantity), "none")
 
     for symbol, (expected, actual) in report.drift.items():
