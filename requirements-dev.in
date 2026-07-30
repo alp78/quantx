@@ -1,0 +1,9 @@
+# Development tooling. Not needed on the VPS.
+# uv pip compile requirements-dev.in -o requirements-dev.lock
+
+ruff               # lint + format
+pyright            # type checking; strict on strategies/ and risk/
+pytest
+pytest-cov
+hypothesis         # property-based tests — strategies/ are pure functions, ideal fit
+freezegun          # deterministic clocks in tests; guards against look-ahead bugs

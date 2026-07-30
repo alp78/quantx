@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quant"
+version = "0.1.0"
+description = "Automated trading system"
+requires-python = ">=3.13"
+dynamic = ["dependencies"]
+
+[tool.hatch.metadata.hooks.requirements_txt]
+files = ["requirements.in"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quant"]
+
+# ---------------------------------------------------------------------------
+# ruff
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "N",         # pep8-naming
+    "UP",        # pyupgrade
+    "B",         # bugbear
+    "A",         # builtins shadowing
+    "C4",        # comprehensions
+    "DTZ",       # flake8-datetimez — naive datetimes are a look-ahead vector
+    "PD",        # pandas-vet
+    "PT",        # pytest style
+    "RET",       # returns
+    "SIM",       # simplify
+    "ARG",       # unused arguments
+    "PTH",       # use pathlib
+    "ERA",       # commented-out code
+    "PL",        # pylint
+    "RUF",
+]
+ignore = [
+    "PLR0913",   # many arguments — normal for strategy params
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["PLR2004", "S101", "ARG"]
+
+# ---------------------------------------------------------------------------
+# pyright — strict where a bug costs money, standard elsewhere
+# ---------------------------------------------------------------------------
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.13"
+typeCheckingMode = "standard"
+reportMissingTypeStubs = false
+
+# Standing rule 1: strategies/ and risk/ are pure, fully typed, strictly checked.
+strict = [
+    "src/quant/strategies",
+    "src/quant/risk",
+]
+
+# ---------------------------------------------------------------------------
+# pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers --strict-config"
+filterwarnings = [
+    "error::DeprecationWarning:quant.*",
+]
+markers = [
+    "network: test requires live network access (deselect with '-m \"not network\"')",
+]

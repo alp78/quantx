@@ -1,0 +1,60 @@
+# --- environments ----------------------------------------------------------
+.quant/
+.venv/
+venv/
+# (.quant also self-ignores via its own .gitignore, but don't rely on that —
+#  it lives inside a directory you'll delete and recreate.)
+
+# --- python ----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# --- tooling caches --------------------------------------------------------
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
+
+# --- market data & derived artefacts --------------------------------------
+# Large, regenerable, and in most cases licensed — must never be committed.
+data/raw/
+data/parquet/
+*.parquet
+*.feather
+*.h5
+*.csv.gz
+
+# --- live state & secrets --------------------------------------------------
+# CRITICAL: broker credentials and order state stay out of git.
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+state/
+*.sqlite
+*.sqlite3
+*.db
+logs/
+*.log
+
+# --- notebooks -------------------------------------------------------------
+# Strip outputs before committing; outputs can leak positions and P&L.
+*-checkpoint.ipynb
+
+# --- research scratch ------------------------------------------------------
+# Excluded in full, deliberately. Contains source ebooks (copyrighted), text
+# extracted from them, and working research notes. Nothing in here is tracked.
+_scratch/
+
+# --- os --------------------------------------------------------------------
+.DS_Store
+Thumbs.db

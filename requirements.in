@@ -1,0 +1,57 @@
+# Quant project — declared dependencies.
+# Resolve with:  uv pip compile requirements.in -o requirements.lock
+# Install with:  uv pip install --python .quant/bin/python -r requirements.lock
+#
+# See _scratch/project/04-language.md for why these and not others.
+# ⚠️ Do NOT add `pandas-ta` — it pins numba <0.66 and silently downgrades
+#    vectorbt 1.1.0 -> 0.28.2 and numpy 2.4.6 -> 2.2.6.
+#    Use vectorbt[full], which brings pandas-ta-classic instead.
+
+# --- core numeric / data ---------------------------------------------------
+numpy
+pandas
+polars
+scipy
+pyarrow            # Parquet
+duckdb             # SQL directly over Parquet, for research queries
+
+# --- backtesting -----------------------------------------------------------
+vectorbt[full]     # vectorised parameter sweeps
+backtrader         # event-driven, closer to live semantics
+
+# --- performance stats / reporting -----------------------------------------
+quantstats         # tearsheets: CAGR, MAR, Sharpe, drawdown
+statsmodels
+
+# --- market structure ------------------------------------------------------
+exchange-calendars # trading days, holidays, early closes. Needed for EOD systems
+
+# --- machine learning (phase 2+) -------------------------------------------
+scikit-learn
+lightgbm
+
+# --- brokers / data feeds --------------------------------------------------
+ib-async           # Interactive Brokers (live target)
+alpaca-py          # Alpaca (build/paper target)
+ccxt               # crypto venues
+
+# --- config / io -----------------------------------------------------------
+pydantic
+pydantic-settings
+python-dotenv
+httpx
+loguru
+
+# --- research / viz --------------------------------------------------------
+matplotlib
+jupyterlab
+ipykernel
+tqdm
+rich
+
+# --- ebook extraction (existing, _scratch/extract.py) ----------------------
+pymupdf
+ebooklib
+beautifulsoup4
+lxml
+mobi
