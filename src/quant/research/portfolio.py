@@ -80,6 +80,7 @@ class Position:
     units: float
     entry_price: float
     entry_time: pd.Timestamp
+    entry_bar: int
     stop: float
     high_water: float
     costs: float = 0.0
@@ -97,6 +98,8 @@ class PortfolioTrade:
     symbol: Symbol
     entry_time: pd.Timestamp
     exit_time: pd.Timestamp
+    entry_bar: int
+    exit_bar: int
     entry_price: float
     exit_price: float
     units: float
@@ -109,7 +112,17 @@ class PortfolioTrade:
         return self.pnl > 0
 
     @property
-    def bars_held(self) -> pd.Timedelta:
+    def bars_held(self) -> int:
+        """Trading bars, not calendar days.
+
+        Published "average hold" figures are bar counts — Bensdorp's 213 for
+        System 1 is 213 sessions, roughly 300 calendar days. Reporting a
+        timedelta against that overstates the hold by about 40%.
+        """
+        return self.exit_bar - self.entry_bar
+
+    @property
+    def days_held(self) -> pd.Timedelta:
         return self.exit_time - self.entry_time
 
 
@@ -143,12 +156,19 @@ class PortfolioResult:
     def avg_bars_held(self) -> float:
         if not self.trades:
             return 0.0
-        return float(np.mean([t.bars_held.days for t in self.trades]))
+        return float(np.mean([t.bars_held for t in self.trades]))
+
+    @property
+    def exit_reasons(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for trade in self.trades:
+            counts[trade.exit_reason] = counts.get(trade.exit_reason, 0) + 1
+        return counts
 
     def __str__(self) -> str:
         return (
             f"{self.total_return:+.2%} over {len(self.equity)} bars, "
-            f"{self.n_trades} trades, avg hold {self.avg_bars_held:.0f} days"
+            f"{self.n_trades} trades, avg hold {self.avg_bars_held:.0f} bars"
         )
 
 
@@ -165,15 +185,26 @@ class _Market:
     low: np.ndarray
     close: np.ndarray
     column: dict[Symbol, int]
+    last_bar: np.ndarray
+    """Index of each symbol's final finite close — where it genuinely stops."""
 
     @classmethod
     def of(cls, panel: Panel) -> _Market:
+        close = panel.close.to_numpy(dtype=np.float64)
+        # Zero is finite and passes every isfinite guard, so a 0.00 print would
+        # otherwise read as a real last-traded price. It is not one.
+        finite = np.isfinite(close) & (close > 0)
+        # argmax on the reversed mask finds the last True; symbols with no
+        # finite bar at all get -1, so nothing is ever treated as still listed.
+        reversed_first = np.argmax(finite[::-1], axis=0)
+        last_bar = np.where(finite.any(axis=0), len(close) - 1 - reversed_first, -1)
         return cls(
             open=panel.open.to_numpy(dtype=np.float64),
             high=panel.high.to_numpy(dtype=np.float64),
             low=panel.low.to_numpy(dtype=np.float64),
-            close=panel.close.to_numpy(dtype=np.float64),
+            close=close,
             column={Symbol(s): k for k, s in enumerate(panel.close.columns)},
+            last_bar=last_bar,
         )
 
     def last_price(self, i: int, symbol: Symbol) -> float:
@@ -184,10 +215,10 @@ class _Market:
         """
         col = self.column[symbol]
         value = self.close[i, col]
-        if np.isfinite(value):
+        if np.isfinite(value) and value > 0:
             return float(value)
         history = self.close[: i + 1, col]
-        finite = np.flatnonzero(np.isfinite(history))
+        finite = np.flatnonzero(np.isfinite(history) & (history > 0))
         return float(history[finite[-1]]) if finite.size else 0.0
 
 
@@ -362,6 +393,7 @@ def _try_enter(
         units=units,
         entry_price=float(price),
         entry_time=time,
+        entry_bar=i,
         stop=float(stop),
         high_water=float(price),
         costs=cost,
@@ -383,17 +415,24 @@ def _try_exit(
     col = market.column[position.symbol]
     close = market.close[i, col]
 
-    if not np.isfinite(close):
+    if not (np.isfinite(close) and close > 0):
+        # A missing bar is only a delisting if the symbol never trades again.
+        # Otherwise it is a halt or a hole in the vendor's history, and the
+        # position rides through it — 25% of this universe has such gaps, and
+        # liquidating on each one turns a trend system into a day-trading one.
+        if i < market.last_bar[col]:
+            return None
         exit_price = market.last_price(i, position.symbol)
         reason = "delisted"
     else:
         low = market.low[i, col]
-        if not (np.isfinite(low) and low <= position.stop):
+        if not (np.isfinite(low) and low > 0 and low <= position.stop):
             position.update_trailing(float(close), strategy.trailing_stop_pct)
             return None
         # A gap through the stop fills at the open, not at the stop price.
         open_ = market.open[i, col]
-        exit_price = min(float(open_), position.stop) if np.isfinite(open_) else position.stop
+        valid_open = np.isfinite(open_) and open_ > 0
+        exit_price = min(float(open_), position.stop) if valid_open else position.stop
         reason = "stop"
 
     commission = _costs_for(position.units, exit_price, **fees)
@@ -405,6 +444,8 @@ def _try_exit(
         symbol=position.symbol,
         entry_time=position.entry_time,
         exit_time=time,
+        entry_bar=position.entry_bar,
+        exit_bar=i,
         entry_price=position.entry_price,
         exit_price=exit_price,
         units=position.units,

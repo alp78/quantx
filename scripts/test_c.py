@@ -57,7 +57,7 @@ TARGETS = {
     "max drawdown": -0.42,
     "win rate": 0.45,
     "win/loss ratio": 3.24,
-    "avg hold (days)": 213,
+    "avg hold (bars)": 213,
 }
 
 
@@ -120,7 +120,7 @@ def main() -> int:
         "max drawdown": max_drawdown(result.equity),
         "win rate": rate,
         "win/loss ratio": ratio,
-        "avg hold (days)": result.avg_bars_held,
+        "avg hold (bars)": result.avg_bars_held,
     }
 
     print(f"\n{'=' * 62}")
@@ -140,6 +140,12 @@ def main() -> int:
     print(f"  {'final equity':<18}{'':>11} {result.final_equity:>11,.0f}")
     print(f"  {'longest DD (bars)':<18}{'':>11} {max_drawdown_duration(result.equity):>11,}")
     print(f"  {'costs paid':<18}{'':>11} {result.total_costs:>11,.0f}")
+    print(f"  {'-' * 42}")
+    # Exit reasons are the fastest diagnostic when the shape is wrong: a trend
+    # system should exit almost entirely on stops. A large "delisted" count means
+    # the panel is ejecting positions on missing bars rather than on price.
+    for reason, count in sorted(result.exit_reasons.items(), key=lambda kv: -kv[1]):
+        print(f"  {'exit: ' + reason:<18}{'':>11} {count:>11,}")
     print(f"{'=' * 62}\n")
 
     checks = {

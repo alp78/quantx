@@ -100,6 +100,47 @@ def test_panel_rejects_empty_input():
         Panel.from_bars({})
 
 
+def test_panel_drops_exchange_holidays_leaking_in_from_one_symbol():
+    """A date only one symbol reports is a vendor artefact, not a session.
+
+    Found by Test C: the raw union calendar of the Bensdorp universe had 5,207
+    bars against 5,031 real NYSE sessions. A handful of tickers carry bars on
+    MLK Day, Good Friday, Thanksgiving and Christmas. Each phantom date makes
+    every *other* symbol NaN, so the whole market appears to vanish for a bar.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(100, seed=k) for k in range(20)}
+
+    # One symbol reports a bar mid-history that the exchange never had. It must
+    # sit *between* other symbols' bars: a stray date past every other symbol's
+    # last bar has only one listed symbol, so participation is legitimately 1.0.
+    rogue = bars[Symbol("S00")]
+    holiday = rogue.index[50] + pd.Timedelta(hours=12)
+    extra = rogue.iloc[[50]].copy()
+    extra.index = pd.DatetimeIndex([holiday], name=rogue.index.name)
+    bars[Symbol("S00")] = pd.concat([rogue, extra]).sort_index()
+
+    raw = Panel.from_bars(bars, min_participation=0.0)
+    assert holiday in raw.index, "the raw union should contain the phantom date"
+
+    panel = Panel.from_bars(bars)
+    assert holiday not in panel.index
+    assert panel.n_bars == 100
+
+
+def test_panel_keeps_early_history_when_few_symbols_are_listed():
+    """Participation is measured against *listed* symbols, not all columns.
+
+    Judging the year 2000 against 2019's symbol count would drop the first
+    decade of history — the exact data the survivorship-free universe is for.
+    """
+    early = random_walk_bars(300, seed=1)
+    late = random_walk_bars(300, seed=2).iloc[200:]  # lists three-quarters in
+
+    panel = Panel.from_bars({Symbol("EARLY"): early, Symbol("LATE"): late})
+    assert panel.n_bars == 300, "early history was dropped as low-participation"
+    assert panel.close["LATE"].iloc[:200].isna().all()
+
+
 def test_dollar_volume_is_close_times_volume():
     panel = make_panel(3, 50)
     expected = panel.close * panel.volume
@@ -223,6 +264,242 @@ def test_delisted_position_is_liquidated():
     result = run_portfolio(panel, MomentumRanker(), warmup=100)
     assert result.equity.notna().all(), "delisting left the equity curve undefined"
     assert (result.equity > 0).all()
+
+
+def test_panel_scrubs_zero_prices():
+    """ANG.US 2003-12-16 has every OHLCV field at exactly 0.0.
+
+    Zero is finite, so it clears every isfinite guard, sits below any stop, and
+    books the position out at -100%. Test C found three such trades.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    frame.iloc[100] = 0.0
+    bars[Symbol("S00")] = frame
+
+    raw = Panel.from_bars(bars, scrub=False, min_participation=0.0)
+    assert raw.close[Symbol("S00")].iloc[100] == 0.0
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    assert pd.isna(panel.close[Symbol("S00")].iloc[100])
+    assert panel.n_bars == 200, "the bar itself must survive, only its prices go"
+
+
+def test_panel_scrubs_round_trip_spikes():
+    """ISA.US prints 970 -> 9800 -> 0.02 -> 9630 over four sessions."""
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    for column in ("open", "high", "low", "close"):
+        frame.iloc[100, frame.columns.get_loc(column)] *= 10.0  # spike, undone next bar
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    assert pd.isna(panel.close[Symbol("S00")].iloc[100])
+    assert panel.close[Symbol("S00")].iloc[99] > 0
+    assert panel.close[Symbol("S00")].iloc[101] > 0
+
+
+def test_panel_scrubs_multi_bar_excursions():
+    """The real EODHD defect is not a one-bar spike.
+
+    TRA.US goes 18,037 -> 1.43 -> 1.69 -> 18,742: a two-bar excursion. CBE.US
+    alternates 163 / 0.01 / 163 / 0.005 / 170. A rule keyed on "reversed by the
+    very next bar" catches neither, which is why the test is isolation from an
+    unchanged local level rather than the shape of a single step.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    for offset in range(3):  # a three-bar excursion, then back to the old level
+        for column in ("open", "high", "low", "close"):
+            frame.iloc[100 + offset, frame.columns.get_loc(column)] /= 1000.0
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    scrubbed = panel.close[Symbol("S00")].iloc[100:103]
+    assert scrubbed.isna().all(), f"excursion survived: {scrubbed.tolist()}"
+    assert panel.close[Symbol("S00")].iloc[99] > 0
+    assert panel.close[Symbol("S00")].iloc[103] > 0
+
+
+def test_panel_scrubs_terminal_stub_prices():
+    """FBF.US goes 42.67 -> 0.055 and stays there: an acquisition, not a price.
+
+    There is no level on the far side to compare against, so the two-sided test
+    cannot see it, and a held position books a 99.8% loss on what was actually
+    a takeover.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    frame.iloc[195:] = 0.055
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    assert panel.close[Symbol("S00")].iloc[195:].isna().all()
+    assert panel.close[Symbol("S00")].iloc[194] > 1.0
+
+
+def test_panel_keeps_only_the_dominant_side_of_a_recycled_ticker():
+    """FBF.US is FleetBoston at $42, then an unrelated penny stock for 15 years.
+
+    The penny stock has more *bars*, so segment choice cannot be by length —
+    it is by traded value, which is the security the liquidity filters are
+    about. A held position must not be marked across the join.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    for column in ("open", "high", "low", "close"):
+        col = frame.columns.get_loc(column)
+        frame.iloc[100:, col] /= 800.0  # the ticker is reused, 100x cheaper
+    vol = frame.columns.get_loc("volume")
+    frame.iloc[:100, vol] = 5_000_000.0  # the real company, few bars, heavy volume
+    frame.iloc[100:, vol] = 100.0  # the penny stock, many bars, no volume
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    close = panel.close[Symbol("S00")]
+    assert close.iloc[:100].notna().all(), "the dominant security was discarded"
+    assert close.iloc[100:].isna().all(), "the recycled half was kept"
+
+
+def test_panel_scrubs_leading_garbage_bars():
+    """Marvell's first three EODHD bars are scaled ~1000x (raw close 57,984
+    against 57 three sessions later); TechnipFMC's first is the sentinel
+    999999.9999. There is no level before them, so only the reversed rule sees
+    them."""
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    for column in ("open", "high", "low", "close"):
+        col = frame.columns.get_loc(column)
+        frame.iloc[:3, col] *= 1000.0
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    assert panel.close[Symbol("S00")].iloc[:3].isna().all()
+    assert panel.close[Symbol("S00")].iloc[3:].notna().all(), "real history was lost"
+
+
+def test_a_short_corrupt_segment_cannot_outweigh_a_long_real_one():
+    """Corrupt prices imply enormous traded value.
+
+    Marvell's three bad bars price out at $3.4 trillion against $120M/day for
+    the real company, so weighting purely by value keeps the garbage and throws
+    away 4,906 genuine bars.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(300, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    for column in ("open", "high", "low", "close"):
+        col = frame.columns.get_loc(column)
+        frame.iloc[:4, col] *= 1000.0  # short, corrupt, and hugely "valuable"
+    frame.iloc[:4, frame.columns.get_loc("volume")] *= 100.0
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    kept = panel.close[Symbol("S00")].notna().sum()
+    assert kept > 250, f"kept only {kept} bars — the corrupt segment won"
+
+
+def test_a_long_lived_collapse_is_kept_as_price_history():
+    """The counterpart: a stock that crashes and then trades there for months
+    is real, and must not be laundered into an exit at the pre-crash price.
+
+    A 10x fall is deliberately between the two thresholds — past SPIKE_RATIO, so
+    it exercises the level-change branch, but well inside DISCONTINUITY_RATIO,
+    so it is a price move rather than a recycled ticker.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    frame.iloc[100:] /= 10.0  # crashes, then lives there for 300 bars
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    kept = panel.close[Symbol("S00")].iloc[100:]
+    assert kept.notna().sum() > 250, "a genuine collapse was scrubbed away"
+
+
+def test_a_genuine_sustained_move_is_not_scrubbed():
+    """The scrubber must not delete real 5x moves, only ones that are undone."""
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(200, seed=k) for k in range(6)}
+    frame = bars[Symbol("S00")].copy()
+    for column in ("open", "high", "low", "close"):
+        col = frame.columns.get_loc(column)
+        frame.iloc[100:, col] *= 10.0  # steps up and stays there
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    assert panel.close[Symbol("S00")].notna().all(), "a sustained move was scrubbed"
+
+
+def test_engine_never_exits_at_a_zero_price():
+    """Defence in depth: the engine must not depend on the panel being scrubbed.
+
+    Test C booked three trades at exactly -100% before this guard existed.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k, drift=0.0) for k in range(12)}
+    frame = bars[Symbol("S00")].copy()
+    frame.iloc[300] = 0.0
+    bars[Symbol("S00")] = frame
+
+    panel = Panel.from_bars(bars, scrub=False, min_participation=0.0)
+    result = run_portfolio(panel, MomentumRanker(), warmup=100)
+
+    for trade in result.trades:
+        assert trade.exit_price > 0, f"{trade.symbol} exited at {trade.exit_price}"
+        assert trade.exit_price / trade.entry_price - 1.0 > -0.99, (
+            f"{trade.symbol} lost {1 - trade.exit_price / trade.entry_price:.1%} "
+            f"despite a stop — that is a zero print, not a market move"
+        )
+
+
+def test_a_gap_does_not_liquidate_the_position():
+    """An interior NaN is a halt or a vendor hole, not a delisting.
+
+    25% of the Bensdorp universe has interior gaps. Booking each as a delisting
+    ejects healthy positions and collapses the average hold — one of the three
+    causes of Test C's 18-bar hold against a published 213.
+    """
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k, drift=0.0) for k in range(12)}
+    gapped = Symbol("S00")
+    frame = bars[gapped].copy()
+    frame.iloc[300:305] = float("nan")  # a week-long halt, mid-life
+    bars[gapped] = frame
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    result = run_portfolio(panel, MomentumRanker(), warmup=100)
+
+    for trade in result.trades:
+        if trade.symbol == gapped and trade.exit_reason == "delisted":
+            assert trade.exit_bar >= 399, (
+                f"{gapped} was booked as delisted at bar {trade.exit_bar}, "
+                f"but it trades again afterwards — that is a gap, not a delisting"
+            )
+    assert result.equity.notna().all()
+
+
+def test_a_true_delisting_still_liquidates():
+    """The counterpart to the gap test: the fix must not disable delisting."""
+    bars = {Symbol(f"S{k:02d}"): random_walk_bars(400, seed=k, drift=0.0) for k in range(12)}
+    bars[Symbol("S00")] = bars[Symbol("S00")].iloc[:250]
+
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    result = run_portfolio(panel, MomentumRanker(), warmup=100)
+
+    dead = [t for t in result.trades if t.symbol == Symbol("S00")]
+    if dead:
+        assert all(t.exit_bar <= 250 for t in dead)
+    assert result.equity.notna().all()
+    assert (result.equity > 0).all()
+
+
+def test_bars_held_counts_bars_not_calendar_days():
+    """Published hold figures are bar counts; a timedelta overstates them ~40%."""
+    result = run_portfolio(make_panel(30, 600, seed=5), MomentumRanker(), warmup=100)
+    assert result.trades
+    for trade in result.trades:
+        assert isinstance(trade.bars_held, int)
+        assert trade.bars_held == trade.exit_bar - trade.entry_bar
+        assert trade.bars_held <= trade.days_held.days, (
+            "bars held must not exceed calendar days held"
+        )
 
 
 def test_rejects_a_panel_shorter_than_warmup():

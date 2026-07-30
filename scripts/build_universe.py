@@ -93,7 +93,7 @@ def main() -> int:
             since=SINCE,
             until=UNTIL,
             max_workers=4,
-            skip_existing=False,  # volume adjustment changed; refetch everything
+            skip_existing=True,
             on_progress=lambda done, total: logger.info(
                 "  {:,}/{:,} ({:.0%})", done, total, done / total
             ),

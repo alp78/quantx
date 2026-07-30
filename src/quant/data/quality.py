@@ -27,13 +27,41 @@ if TYPE_CHECKING:
 from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Timeframe
 
 __all__ = [
+    "SPIKE_RATIO",
     "DataQualityError",
     "QualityIssue",
     "QualityReport",
     "Severity",
+    "bad_price_mask",
     "check_frame",
     "check_result",
+    "recycled_ticker_mask",
 ]
+
+#: A departure from the local price level by this factor, in both directions and
+#: returned from, is a bad print rather than a price. Real securities do move 5x;
+#: they do not move 5x away from a level that is unchanged on the far side.
+SPIKE_RATIO = 5.0
+
+#: Bars each side used to establish the local price level. A median over this
+#: many bars tolerates a run of consecutive bad prints without being dragged.
+SPIKE_WINDOW = 11
+
+#: A one-bar price change by this factor that the series then *keeps* is not a
+#: price move — it is the join between two different securities sharing a
+#: recycled ticker. Set far above SPIKE_RATIO: a real stock can fall 80% in a
+#: day on fraud or a failed trial, but not 95% and carry on trading normally.
+DISCONTINUITY_RATIO = 20.0
+
+#: A segment shorter than this cannot be the dominant security however much
+#: traded value its prices imply, because corrupt prices imply a great deal.
+MIN_SEGMENT_BARS = 20
+
+#: Longest run of terminal stub prices to treat as a vendor artefact. Measured
+#: over 13,886 US tickers the observed runs are 1 to 7 bars, median 1. A real
+#: collapse that a stock then lives at persists for months, so anything longer
+#: than this is kept as price history.
+MAX_TERMINAL_STUB = 21
 
 #: A single-bar move larger than this is flagged as a possible split or bad tick.
 DEFAULT_OUTLIER_LOG_RETURN = 0.5  # ~65% up / ~39% down
@@ -303,6 +331,179 @@ def _check_outliers(
 
 
 # -- orchestration ----------------------------------------------------------
+
+
+def bad_price_mask(
+    open_: pd.DataFrame,
+    high: pd.DataFrame,
+    low: pd.DataFrame,
+    close: pd.DataFrame,
+    *,
+    spike_ratio: float = SPIKE_RATIO,
+    window: int = SPIKE_WINDOW,
+    max_terminal_stub: int = MAX_TERMINAL_STUB,
+) -> pd.DataFrame:
+    """Bars whose prices cannot be real, as a boolean mask over a wide panel.
+
+    Two defects, both found by Test C on EODHD's US history:
+
+    * **Non-positive prices.** ANG.US 2003-12-16 has every OHLCV field at
+      exactly 0.0. Zero is finite, so it passes every ``isfinite`` guard, sits
+      below any stop, and books the position out at a 100% loss.
+    * **Interleaved histories.** EODHD returns, for TRA.US, closes of 18,037.80
+      and 1.69 on consecutive sessions, and for CBE.US 163 / 0.01 / 163 / 0.005.
+      Verified against the raw API: ``close == adjusted_close`` on every one of
+      those rows, so this is the vendor's data and not an adjustment artefact.
+      It has the signature of a recycled ticker whose two securities have been
+      merged into one series.
+
+    Only 0.07% of this universe is affected, which sounds ignorable and is not:
+    a momentum ranker **selects for** corrupt bars, because a bad print
+    manufactures exactly the enormous trailing return the ranking is looking
+    for. 535 bad symbols dominated a 13,886-symbol backtest.
+
+    The test is *isolation*, not size: a bar is bad when it sits more than
+    ``spike_ratio`` away from the local price level on **both** sides while
+    those two levels agree with each other. A genuine step re-rates the level,
+    so the two sides disagree and nothing is flagged; an excursion of any length
+    up to the window leaves the level unchanged and is flagged. Levels are
+    medians so a run of consecutive bad prints cannot drag them.
+
+    **On the use of later bars.** This needs bars after *i* to know the level
+    was unchanged, so it is not a rule that could run unchanged in live trading,
+    and it must never be applied to anything the strategy trades on. It is used
+    here to delete rows the vendor should not have sent. The live analogue is
+    stricter and available in real time: reject any print more than
+    ``spike_ratio`` from the prevailing level on sight, without waiting for
+    confirmation. Requiring the far side here only avoids deleting real moves.
+    """
+    non_positive = (open_ <= 0) | (high <= 0) | (low <= 0) | (close <= 0)
+    valid = close.where(close > 0)
+
+    minimum = max(3, window // 3)
+    before = valid.rolling(window, min_periods=minimum).median().shift(1)
+    after = valid[::-1].rolling(window, min_periods=minimum).median()[::-1].shift(-1)
+
+    def _departs(level: pd.DataFrame) -> pd.DataFrame:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = valid / level
+        return (ratio > spike_ratio) | (ratio < 1.0 / spike_ratio)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        across = before / after
+    level_holds = (across <= spike_ratio) & (across >= 1.0 / spike_ratio)
+
+    departs_before, departs_after = _departs(before), _departs(after)
+    excursion = level_holds & departs_before & departs_after
+
+    # A stub at either end has no level on one side, so the two-sided test above
+    # cannot see it. Leading stubs are the mirror image of terminal ones, so run
+    # the same rule over the reversed series.
+    terminal = _terminal_stub(valid, departs_before, max_terminal_stub)
+    leading = _terminal_stub(valid[::-1], departs_after[::-1], max_terminal_stub)[::-1]
+
+    return (non_positive | excursion.fillna(False) | terminal | leading).fillna(False)
+
+
+def recycled_ticker_mask(
+    close: pd.DataFrame,
+    volume: pd.DataFrame | None = None,
+    *,
+    ratio: float = DISCONTINUITY_RATIO,
+    window: int = 5,
+    min_segment_bars: int = MIN_SEGMENT_BARS,
+) -> pd.DataFrame:
+    """Bars belonging to a *different security* than the rest of the column.
+
+    FBF.US is FleetBoston at $42 until 2003-12-18 and a sub-dollar penny stock
+    from 2003-12-19 to 2018 — 4,502 bars of two unrelated companies joined
+    end-to-end under one code, because the ticker was reused after Bank of
+    America bought FleetBoston. LGF.US does the same across the 2016 share-class
+    reclassification. 615 of 13,886 symbols carry such a join, averaging six
+    each.
+
+    This is not a bad print and scrubbing individual bars cannot fix it: the
+    engine holds a position through missing bars, so it would simply resume
+    marking FleetBoston at the penny stock's price and book a 99.8% loss on what
+    was a takeover.
+
+    So the series is cut at each discontinuity and only the **dominant** segment
+    is kept — the one with the most traded value, which is the security the
+    liquidity filters are about. Everything else is blanked. That discards real
+    history for the other segment, which is the honest trade-off: a fuller
+    treatment would split the column into separate synthetic symbols, and this
+    is the point to revisit if a strategy ever needs the discarded side.
+
+    Segments shorter than ``min_segment_bars`` cannot win on value, however
+    large it looks. Corrupt prices inflate traded value enormously — Marvell's
+    three bad opening bars price out at $3.4 trillion against the $120M/day of
+    the real company — so weighting by value alone keeps the garbage and
+    discards 4,906 genuine bars. Length decides only when no segment clears the
+    floor.
+    """
+    blank = pd.DataFrame(False, index=close.index, columns=close.columns)
+    valid = close.where(close > 0)
+
+    before = valid.rolling(window, min_periods=2).median().shift(1)
+    after = valid[::-1].rolling(window, min_periods=2).median()[::-1].shift(-1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        step, regime = valid / before, after / before
+
+    def _beyond(frame: pd.DataFrame) -> pd.DataFrame:
+        return (frame > ratio) | (frame < 1.0 / ratio)
+
+    # The bar must jump *and* the level on the far side must stay jumped —
+    # otherwise it is a round-trip spike, which bad_price_mask already handles.
+    joins = (_beyond(step) & _beyond(regime)).fillna(False)
+    affected = joins.any(axis=0)
+    if not bool(affected.any()):
+        return blank
+
+    segments = joins.cumsum(axis=0)
+    observed = valid.notna().astype(float)
+    weight = valid * volume if volume is not None else observed
+    for column in close.columns[affected.to_numpy()]:
+        labels = segments[column].to_numpy()
+        bars = np.bincount(labels, weights=observed[column].to_numpy())
+        value = np.bincount(labels, weights=np.nan_to_num(weight[column].to_numpy()))
+        long_enough = bars >= min_segment_bars
+        score = np.where(long_enough, value, -1.0) if long_enough.any() else bars
+        blank[column] = labels != int(score.argmax())
+    return blank
+
+
+def _terminal_stub(
+    valid: pd.DataFrame, departs_before: pd.DataFrame, max_run: int
+) -> pd.DataFrame:
+    """The final run of prices that leaves the level and never comes back.
+
+    FleetBoston is acquired by Bank of America and EODHD writes 42.67 -> 0.055
+    for the rest of the series; Lions Gate reclassifies its shares and the last
+    bar is 0.50. Neither is a price. There is no level on the far side to
+    compare against, so :func:`bad_price_mask`'s two-sided test cannot see them,
+    and a held position books a 99.8% loss on what was in fact an acquisition.
+
+    Run reversed, the same rule catches the mirror defect at the *start* of a
+    series, which EODHD has in quantity: Marvell's first three bars are scaled
+    by roughly 1000 (a raw close of 57,984 against 57 three sessions later), and
+    TechnipFMC's first bar is the sentinel 999999.9999.
+
+    **This leaves a known upward bias.** Blanking these bars makes the position
+    exit at the last real price. For an acquisition that is roughly the deal
+    price and close to correct; for a genuine wipeout it is optimistic. The
+    proper treatment is an explicit delisting return — around -30% for a
+    performance-related NYSE/AMEX delisting and worse on NASDAQ, per Shumway
+    (1997) — applied by exit reason. That is not implemented yet, and until it
+    is, results for systems that hold through delistings read slightly high.
+    """
+    observed = valid.notna()
+    # True from this bar to the end of the symbol's data, ignoring absent bars.
+    never_recovers = departs_before.where(observed).fillna(True)[::-1].cummin()[::-1]
+    terminal = (departs_before & never_recovers.astype(bool) & observed).fillna(False)
+
+    # A real collapse the stock then lives at is price history, not a stub.
+    run_length = terminal.sum(axis=0)
+    return terminal.mul(run_length <= max_run, axis=1).astype(bool)
 
 
 def check_frame(

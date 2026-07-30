@@ -9,6 +9,14 @@ was not trading on that bar: not yet listed, or already delisted. Preserving
 that is the whole point of survivorship-bias-free backtesting — a universe that
 silently forward-fills delisted stocks measures "did not go bankrupt", which is
 a guarantee rather than an edge.
+
+**The calendar is the union of every symbol's dates, which is not safe on its
+own.** Over 13,886 US tickers a handful carry bars on days the exchange was
+shut — MLK Day, Good Friday, Thanksgiving, Christmas. Each such date joins the
+union calendar as a bar on which essentially nothing trades, and a strategy then
+sees the whole market vanish and reappear. Found by Test C: the raw union of the
+Bensdorp universe held 5,207 bars against 5,031 real NYSE sessions, so 176
+phantom dates in 20 years. Those are filtered out by ``min_participation``.
 """
 
 from __future__ import annotations
@@ -16,11 +24,47 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
+from loguru import logger
 
+from quant.data.quality import bad_price_mask, recycled_ticker_mask
 from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol
 
-__all__ = ["Panel"]
+__all__ = ["MIN_PARTICIPATION", "Panel"]
+
+MIN_PARTICIPATION = 0.10
+"""Fraction of *listed* symbols that must trade for a date to be a real session.
+
+Measured on 3,000 symbols of the Bensdorp universe, the distribution is sharply
+bimodal: 21 dates sat at or below 0.003, and the next value up was 0.928. There
+is no continuum between an exchange holiday and a trading day, so any threshold
+in that gap gives an identical answer. 0.10 sits two orders of magnitude above
+the phantom dates and one below the real ones.
+"""
+
+
+def _is_session(close: pd.DataFrame, min_participation: float) -> np.ndarray:
+    """Mask of dates on which enough listed symbols traded to be a real session.
+
+    Participation is measured against the symbols *listed* on that date — those
+    between their first and last observed bar — not against every column. In
+    2000 the modern universe barely exists, and judging that date against 2019's
+    symbol count would discard the first decade of history wholesale.
+
+    Known boundary: a phantom date lying beyond every *other* symbol's last bar
+    has exactly one listed symbol and so scores 1.0. Real exchange holidays fall
+    mid-history where thousands of symbols are listed, so this does not arise in
+    practice — but a single-symbol panel is never filtered, by construction.
+    """
+    traded = close.notna()
+    listed = traded.cummax() & traded[::-1].cummax()[::-1]
+
+    n_traded = traded.to_numpy().sum(axis=1)
+    n_listed = listed.to_numpy().sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ratio = np.where(n_listed > 0, n_traded / n_listed, 0.0)
+    return ratio >= min_participation
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,11 +89,29 @@ class Panel:
     # -- construction ------------------------------------------------------
 
     @classmethod
-    def from_bars(cls, bars: Mapping[Symbol, pd.DataFrame]) -> Panel:
+    def from_bars(
+        cls,
+        bars: Mapping[Symbol, pd.DataFrame],
+        *,
+        min_participation: float = MIN_PARTICIPATION,
+        scrub: bool = True,
+    ) -> Panel:
         """Align per-symbol frames onto the union of their calendars.
 
         Symbols absent on a given date become NaN rather than being dropped or
         filled — see the module docstring.
+
+        Dates on which fewer than ``min_participation`` of the *listed* symbols
+        trade are dropped as exchange holidays leaking in from bad vendor rows.
+        Pass ``0.0`` to keep the raw union.
+
+        ``scrub`` blanks bars whose prices cannot be real — zero prints, spikes
+        and the non-dominant half of a recycled ticker — via
+        :func:`quant.data.quality.bad_price_mask` and
+        :func:`quant.data.quality.recycled_ticker_mask`. It
+        defaults to on because the failure is silent and severe: a cross-
+        sectional ranker preferentially *selects* corrupt bars. Pass ``False``
+        to inspect the raw vendor data.
         """
         if not bars:
             raise ValueError("no symbols supplied")
@@ -67,7 +129,29 @@ class Panel:
             merged.index.name = TIMESTAMP_INDEX
             fields[field] = merged.sort_index()
 
+        if scrub:
+            # Order matters: remove bad prints first, then look for security
+            # joins in what remains. A spike left in place looks like two
+            # discontinuities and would split an otherwise sound series.
+            bad = bad_price_mask(
+                fields["open"], fields["high"], fields["low"], fields["close"]
+            )
+            bad |= recycled_ticker_mask(
+                fields["close"].mask(bad), fields["volume"].mask(bad)
+            )
+            if bool(bad.to_numpy().any()):
+                logger.info(
+                    "scrubbed {:,} unusable bars across {:,} symbols",
+                    int(bad.to_numpy().sum()),
+                    int((bad.to_numpy().sum(axis=0) > 0).sum()),
+                )
+                for field in OHLCV_COLUMNS:
+                    fields[field] = fields[field].mask(bad)
+
         index = fields["close"].index
+        if min_participation > 0:
+            index = index[_is_session(fields["close"], min_participation)]
+
         for field in OHLCV_COLUMNS:
             fields[field] = fields[field].reindex(index)
 
