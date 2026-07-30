@@ -15,6 +15,7 @@ newest value, so the store converges rather than accumulating duplicates.
 from __future__ import annotations
 
 import hashlib
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Final
@@ -123,17 +124,33 @@ class BarStore:
             preserve_index=False,  # pandas index metadata embeds non-deterministic bits
         )
 
-        pq.write_table(
-            table,
-            path,
-            compression=_COMPRESSION,
-            compression_level=_COMPRESSION_LEVEL,
-            use_dictionary=False,
-            write_statistics=True,
-            row_group_size=_ROW_GROUP_SIZE,
-            store_schema=True,
-            coerce_timestamps="ms",
-        )
+        # Write beside the target and rename into place. `Path.replace` is atomic
+        # on POSIX, so a reader either sees the previous file or the new one and
+        # never a half-written footer.
+        #
+        # Without this, a crash mid-write (OOM, SIGKILL, a full disk during an
+        # hour-long universe download) leaves a corrupt parquet. The next run's
+        # `bulk._plan` reads every stored file to check coverage, the
+        # ArrowInvalid propagates out of the planning phase, and *no* symbol
+        # gets downloaded — one truncated file bricks the whole store until
+        # someone finds it by hand.
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        try:
+            pq.write_table(
+                table,
+                temporary,
+                compression=_COMPRESSION,
+                compression_level=_COMPRESSION_LEVEL,
+                use_dictionary=False,
+                write_statistics=True,
+                row_group_size=_ROW_GROUP_SIZE,
+                store_schema=True,
+                coerce_timestamps="ms",
+            )
+            temporary.replace(path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
         return path
 
     def read(

@@ -9,16 +9,20 @@ with no error and no log line, every night.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
 from quant.execution.cycle import target_to_orders
 from quant.execution.plan import Plan, rules_for
+from quant.risk.kill_switch import KillSwitch
 from quant.run_cycle import (
     FRACTIONAL_LOT,
     FRACTIONAL_LOT_DECIMAL,
     check_decisions_survive,
+    scale_opening_targets,
     venue_lot_size,
 )
 from quant.strategies.bensdorp import LongTrendLowVolatility
@@ -263,3 +267,83 @@ def test_cash_is_still_spent_down_across_candidates():
     )
     spent = sum(e.units * 50.0 for e in entries)
     assert spent <= 1_000.0
+
+
+# -- the kill switch actually reducing something ------------------------------
+
+
+def test_reduced_tier_halves_new_positions():
+    """Found by audit. size_multiplier was read nowhere outside its own test.
+
+    TradingState.REDUCED is documented as "size new entries down" and returns
+    0.5, but nothing applied it: a drawdown between the reduce and halt
+    thresholds traded at full size. The tier existed only in the docstring.
+    """
+    switch = KillSwitch.from_max_drawdown(0.10)  # reduce at 5%, halt at 8%
+    broker = _BrokerStub(equity=Decimal("94"), positions={})
+    journal = _JournalStub(peak=Decimal("100"))
+
+    scaled = scale_opening_targets({A: Decimal("10")}, broker, switch, journal)
+    assert scaled[A] == Decimal("5.0")
+
+
+def test_normal_leaves_targets_untouched():
+    """The common path must allocate nothing and change nothing."""
+    switch = KillSwitch.from_max_drawdown(0.10)
+    broker = _BrokerStub(equity=Decimal("100"), positions={})
+    journal = _JournalStub(peak=Decimal("100"))
+
+    targets = {A: Decimal("10")}
+    assert scale_opening_targets(targets, broker, switch, journal) is targets
+
+
+def test_reducing_never_forces_a_sale():
+    """A risk brake must not become a liquidation.
+
+    Scaling a target below what is already held would sell into the drawdown.
+    Stopping the book from growing is the REDUCED tier; selling it down is
+    FLATTEN, and that is a different decision.
+    """
+    switch = KillSwitch.from_max_drawdown(0.10)
+    broker = _BrokerStub(equity=Decimal("94"), positions={A: Decimal("8")})
+    journal = _JournalStub(peak=Decimal("100"))
+
+    scaled = scale_opening_targets({A: Decimal("10")}, broker, switch, journal)
+    assert scaled[A] == Decimal("8"), "reduced the target below the existing position"
+
+
+def test_an_exit_is_not_scaled_up():
+    """A target of zero is a close, and must stay a close."""
+    switch = KillSwitch.from_max_drawdown(0.10)
+    broker = _BrokerStub(equity=Decimal("94"), positions={A: Decimal("8")})
+    journal = _JournalStub(peak=Decimal("100"))
+
+    assert scale_opening_targets({A: Decimal(0)}, broker, switch, journal)[A] == Decimal(0)
+
+
+def test_no_peak_equity_leaves_targets_alone():
+    """A fresh journal must not silently size everything to zero."""
+    switch = KillSwitch.from_max_drawdown(0.10)
+    broker = _BrokerStub(equity=Decimal("100"), positions={})
+    targets = {A: Decimal("10")}
+    assert scale_opening_targets(targets, broker, switch, _JournalStub(peak=None)) is targets
+
+
+@dataclass
+class _BrokerStub:
+    equity: Decimal
+    positions: dict[Symbol, Decimal]
+
+    def get_equity(self) -> Decimal:
+        return self.equity
+
+    def get_positions(self):
+        return {s: SimpleNamespace(quantity=q) for s, q in self.positions.items()}
+
+
+@dataclass
+class _JournalStub:
+    peak: Decimal | None
+
+    def peak_equity(self, *, at_least: Decimal | None = None) -> Decimal | None:
+        return self.peak

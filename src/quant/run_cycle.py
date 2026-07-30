@@ -25,10 +25,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any, Protocol
 
 import pandas as pd
 from loguru import logger
@@ -62,6 +63,7 @@ __all__ = [
     "load_targets",
     "main",
     "plan_targets",
+    "scale_opening_targets",
     "venue_lot_size",
 ]
 
@@ -193,6 +195,60 @@ def _lot_sizer(broker: Broker) -> Callable[[Symbol], float] | None:
         return FRACTIONAL_LOT if info.fractionable else 1.0
 
     return lot_size
+
+
+class _EquitySource(Protocol):
+    """The slice of a broker this needs. Narrow on purpose: a function that
+    only reads equity and positions should not require the ability to trade."""
+
+    def get_equity(self) -> Decimal: ...
+    def get_positions(self) -> Mapping[Symbol, Any]: ...
+
+
+class _PeakSource(Protocol):
+    def peak_equity(self, *, at_least: Decimal | None = None) -> Decimal | None: ...
+
+
+def scale_opening_targets(
+    targets: dict[Symbol, Decimal],
+    broker: _EquitySource,
+    switch: KillSwitch,
+    journal: _PeakSource,
+) -> dict[Symbol, Decimal]:
+    """Shrink new and increased positions when the kill switch says REDUCED.
+
+    Only the opening side is scaled. Cutting a target *below* what is already
+    held would turn a risk brake into a forced sale — the switch is meant to
+    stop the book growing during a drawdown, not to liquidate into one. That is
+    what the FLATTEN tier is for, and it is a different decision.
+
+    Returns ``targets`` unchanged at full size, so the common path allocates
+    nothing and the multiplier cannot drift away from 1.0 by accident.
+    """
+    equity = broker.get_equity()
+    peak = journal.peak_equity(at_least=equity)
+    if peak is None or peak <= 0:
+        return targets
+
+    verdict = switch.evaluate(float(equity), float(peak))
+    multiplier = verdict.size_multiplier
+    if multiplier >= 1.0:
+        return targets
+
+    held = {s: p.quantity for s, p in broker.get_positions().items()}
+    scaled: dict[Symbol, Decimal] = {}
+    for symbol, target in targets.items():
+        current = held.get(symbol, Decimal(0))
+        scaled[symbol] = (
+            max(current, target * Decimal(str(multiplier))) if target > current else target
+        )
+    logger.warning(
+        "kill switch {}: sizing new entries at {:.0%} ({})",
+        verdict.state.name,
+        multiplier,
+        verdict.reason,
+    )
+    return scaled
 
 
 def check_decisions_survive(plan: Plan, orders: Sequence[object]) -> None:
@@ -388,6 +444,17 @@ def main(argv: list[str] | None = None) -> int:
             lot_size=float(lot),
         )
         targets, planned_state = plan.targets, plan.positions
+
+        # Apply the kill switch's size multiplier to the *opening* side of the
+        # book. Found by audit: `size_multiplier` was read nowhere outside its
+        # own definition and one unit test, so the REDUCED tier reduced
+        # nothing — a drawdown between the reduce and halt thresholds traded at
+        # full size, and the tier existed only in the documentation.
+        #
+        # Scaling here rather than inside the planner keeps the decision layer
+        # pure and keeps backtest/live parity intact: risk policy is the
+        # cycle's concern, not the strategy's.
+        targets = scale_opening_targets(targets, broker, switch, journal)
 
     if args.dry_run:
         # Reconcile and decide, then stop before anything is journalled. Useful

@@ -276,12 +276,23 @@ class AlpacaBroker:
             placed = self._client.submit_order(order_data=request)
         except Exception as exc:
             message = str(exc)
-            # The venue answered "no". Anything else is an unknown outcome and
-            # must propagate, so the cycle can journal it as UNKNOWN and ask
-            # again rather than assume the order never landed.
-            if "insufficient" in message.lower() or "buying power" in message.lower():
-                raise InsufficientFundsError(message) from exc
+            # Status code first, message text second, and the order matters.
+            #
+            # Reading the text first meant any exception mentioning
+            # "insufficient" or "buying power" became InsufficientFundsError --
+            # a subclass of OrderRejectedError, which the cycle journals as
+            # REJECTED, i.e. "this order will never exist". A 5xx whose body
+            # happens to carry that phrasing would be recorded as terminal
+            # while the venue may in fact have accepted the order, and the next
+            # cycle would derive a fresh client_order_id and buy the position
+            # a second time.
+            #
+            # Only a 4xx is the venue saying no. A 5xx, a timeout, or anything
+            # with no status code at all is an unknown outcome and must
+            # propagate so the cycle journals UNKNOWN and asks the venue.
             if _is_rejection(exc):
+                if "insufficient" in message.lower() or "buying power" in message.lower():
+                    raise InsufficientFundsError(message) from exc
                 raise OrderRejectedError(message) from exc
             raise
 
@@ -390,7 +401,14 @@ def _status_of(exc: Exception) -> int | None:
 
 
 def _is_not_found(exc: Exception) -> bool:
-    return _status_of(exc) == 404 or "not found" in str(exc).lower()
+    """Strictly a 404, never a message that merely says "not found".
+
+    The text fallback that used to be here matched network failures such as
+    "DNS name not found". In ``submit`` that is read as "no such order at the
+    venue", which skips the idempotency check and sends the order again -- so a
+    transient resolver failure could double a position.
+    """
+    return _status_of(exc) == 404
 
 
 def _is_rejection(exc: Exception) -> bool:

@@ -142,3 +142,26 @@ def test_symbol_with_slash_is_path_safe(store, bars):
     assert path.exists()
     assert "/" not in path.parent.name
     assert path.parent.name == "BTC-USDT"
+
+
+def test_a_crashed_write_leaves_the_previous_file_intact(tmp_path, monkeypatch):
+    """Found by audit. A truncated parquet used to brick the whole store.
+
+    `bulk._plan` reads every stored file to check coverage, so one corrupt
+    footer raised ArrowInvalid out of the planning phase and *no* symbol got
+    downloaded on any subsequent run.
+    """
+    store = BarStore(tmp_path)
+    good = make_bars(50)
+    store.upsert(PROVIDER, SYMBOL, Timeframe.D1, good)
+    before = store.read(PROVIDER, SYMBOL, Timeframe.D1)
+
+    def explode(*args, **kwargs):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr("quant.data.store.pq.write_table", explode)
+    with pytest.raises(OSError, match="no space"):
+        store.upsert(PROVIDER, SYMBOL, Timeframe.D1, make_bars(80, seed=1))
+
+    pd.testing.assert_frame_equal(store.read(PROVIDER, SYMBOL, Timeframe.D1), before)
+    assert not list(tmp_path.rglob("*.tmp")), "temporary file left behind"

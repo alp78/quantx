@@ -13,7 +13,7 @@ import httpx
 import pandas as pd
 import pytest
 
-from quant.data.eodhd_provider import DEMO_SYMBOLS, EODHDProvider
+from quant.data.eodhd_provider import DEMO_SYMBOLS, EODHDError, EODHDProvider
 from quant.data.provider import DataProvider
 from quant.data.quality import check_result
 from quant.types import Symbol, Timeframe
@@ -302,6 +302,39 @@ def test_bad_token_message_points_at_dotenv():
     provider = EODHDProvider("bad", client=httpx.Client(transport=httpx.MockTransport(handler)))
     with pytest.raises(PermissionError, match="EODHD_API_KEY"):
         provider.fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL)
+
+
+def test_an_http_error_never_carries_the_token():
+    """Found by audit. The credential was one 404 away from the log file.
+
+    ``raise_for_status`` renders the full request URL in the exception message
+    and the token is a query parameter. ``bulk.download_universe`` formats that
+    message into ``result.failed[symbol]``, and ``scripts/build_universe.py``
+    writes it out with ``logger.warning``. Across 22,816 symbols a 404 on a
+    delisted ticker is a certainty, not a risk — so the key would have reached
+    the log, journalctl and the terminal scrollback on an ordinary run.
+    """
+    secret = "sk-live-do-not-leak-me"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert secret in str(request.url), "test is not exercising the leak path"
+        return httpx.Response(404)
+
+    provider = EODHDProvider(secret, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(EODHDError) as raised:
+        provider.fetch_ohlcv(SYM, Timeframe.D1, SINCE, UNTIL)
+
+    rendered = f"{type(raised.value).__name__}: {raised.value}"
+    assert secret not in rendered
+    assert "api_token" not in rendered
+    assert "404" in rendered
+
+
+def test_the_token_is_not_readable_off_the_provider():
+    """A plain attribute is one repr() or debugger screenshot from exposure."""
+    provider = EODHDProvider("sk-live-do-not-leak-me")
+    assert "sk-live-do-not-leak-me" not in repr(provider)
+    assert "sk-live-do-not-leak-me" not in str(vars(provider))
 
 
 def test_satisfies_the_dataprovider_protocol():

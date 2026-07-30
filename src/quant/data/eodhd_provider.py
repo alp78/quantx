@@ -41,11 +41,23 @@ import httpx
 import numpy as np
 import pandas as pd
 from loguru import logger
+from pydantic import SecretStr
 
 from quant.data.provider import FetchResult
 from quant.types import ADJ_FACTOR, OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
 
-__all__ = ["DEMO_SYMBOLS", "EODHDProvider"]
+__all__ = ["DEMO_SYMBOLS", "EODHDError", "EODHDProvider"]
+
+
+class EODHDError(RuntimeError):
+    """An HTTP error from EODHD, carrying no URL.
+
+    Exists solely so the token cannot escape. ``httpx.HTTPStatusError`` renders
+    the full request URL in its message, and the token is a query parameter, so
+    letting one propagate puts the credential wherever the caller writes the
+    error — which for the bulk downloader is the log.
+    """
+
 
 _BASE_URL = "https://eodhd.com/api"
 
@@ -84,7 +96,10 @@ class EODHDProvider:
     ) -> None:
         if not api_token:
             raise ValueError("api_token must not be empty")
-        self._token = api_token
+        # SecretStr, not str. A plain attribute renders in `vars()`, in a
+        # debugger, and in any traceback that happens to print the instance.
+        # The value is read only where the query is assembled.
+        self._token = SecretStr(api_token)
         self._adjust = adjust
         self._client = client or httpx.Client(timeout=timeout)
         self._retry_base_delay = retry_base_delay
@@ -99,7 +114,7 @@ class EODHDProvider:
 
     @property
     def is_demo(self) -> bool:
-        return self._token == "demo"
+        return self._token.get_secret_value() == "demo"
 
     # -- http ---------------------------------------------------------------
 
@@ -111,7 +126,7 @@ class EODHDProvider:
         is barely touched. Retrying after a pause is the correct response;
         aborting the symbol is not, and costs an hour of re-download.
         """
-        query = {**params, "api_token": self._token, "fmt": "json"}
+        query = {**params, "api_token": self._token.get_secret_value(), "fmt": "json"}
         delay = self._retry_base_delay
 
         for attempt in range(self._max_retries):
@@ -133,7 +148,16 @@ class EODHDProvider:
                 delay *= 2
                 continue
 
-            response.raise_for_status()
+            if response.is_error:
+                # NEVER `raise_for_status()` here. httpx puts the full request
+                # URL in the exception message, the token is a query parameter,
+                # and `bulk.download_universe` formats that message into
+                # `result.failed[symbol]`, which `scripts/build_universe.py`
+                # then writes to the log with `logger.warning`. A single 404 on
+                # a delisted ticker — certain across 22,816 symbols — would put
+                # EODHD_API_KEY in the log file, in journalctl, and in the
+                # terminal scrollback.
+                raise EODHDError(f"EODHD {response.status_code} on {path}")
             return response.json()
 
         raise RuntimeError("unreachable")  # pragma: no cover

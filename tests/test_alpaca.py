@@ -367,6 +367,62 @@ def test_a_4xx_is_a_rejection(client: FakeClient, broker: AlpacaBroker):
         broker.submit(an_order())
 
 
+def test_a_5xx_mentioning_funds_is_still_not_a_rejection(client: FakeClient, broker: AlpacaBroker):
+    """Found by audit. The text check used to run before the status check.
+
+    ``InsufficientFundsError`` subclasses ``OrderRejectedError``, which the
+    cycle journals as REJECTED — "this order will never exist". A 503 whose
+    body mentions buying power would be recorded as terminal while the venue
+    may have accepted the order, and the next cycle would derive a fresh
+    client_order_id and buy the position a second time.
+    """
+    client.raise_on_submit = VenueError("insufficient capacity, buying power service down", 503)
+    with pytest.raises(VenueError):
+        broker.submit(an_order())
+
+    client.raise_on_submit = TimeoutError("insufficient buying power")
+    with pytest.raises(TimeoutError):
+        broker.submit(an_order())
+
+
+def test_insufficient_funds_still_classified_when_the_venue_says_4xx(
+    client: FakeClient, broker: AlpacaBroker
+):
+    """The reordering must not cost the useful classification."""
+    client.raise_on_submit = VenueError("insufficient buying power", 403)
+    with pytest.raises(InsufficientFundsError):
+        broker.submit(an_order())
+
+
+def test_a_network_error_saying_not_found_is_not_a_missing_order(
+    client: FakeClient, broker: AlpacaBroker
+):
+    """Found by audit. `_is_not_found` used to match on message text.
+
+    A resolver failure reading "DNS name not found" would be taken as "no such
+    order at the venue", skipping the idempotency check and resubmitting an
+    order that may already exist.
+    """
+    client.orders["q20260102-abc123"] = FakeOrder(
+        id="venue-1",
+        client_order_id="q20260102-abc123",
+        symbol="AAPL",
+        side="OrderSide.BUY",
+        qty="3",
+    )
+
+    class ResolverError(Exception):
+        pass
+
+    def explode(client_id: str):
+        raise ResolverError("DNS name not found for api.alpaca.markets")
+
+    client.get_order_by_client_id = explode  # type: ignore[method-assign]
+    with pytest.raises(ResolverError):
+        broker.submit(an_order())
+    assert client.submitted == [], "resubmitted despite an unknown lookup result"
+
+
 def test_a_5xx_is_not_a_rejection(client: FakeClient, broker: AlpacaBroker):
     """The distinction the whole recovery design rests on.
 
