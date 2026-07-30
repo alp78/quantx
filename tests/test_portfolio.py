@@ -632,6 +632,65 @@ def test_buy_and_hold_accounting_is_exact():
     assert result.final_equity == pytest.approx(expected, rel=1e-12)
 
 
+def test_whole_lot_sizing_silently_blocks_a_high_priced_asset():
+    """The crypto blocker, and the reason ``lot_size`` exists.
+
+    A $20 slot in a $50,000 coin is 0.0004 units. Floored to whole lots that is
+    zero, so the engine opens nothing and returns a *flat equity curve* rather
+    than an error — the failure looks like "the strategy found no trades".
+    """
+    n = 400
+    prices = 50_000.0 * (1.0 + np.linspace(0.0, 0.5, n))
+    index = pd.date_range("2020-01-01", periods=n, freq="D", tz="UTC", name="timestamp")
+    bars = {
+        Symbol(f"C{k}"): pd.DataFrame(
+            {
+                "open": prices * (1 + 0.01 * k),
+                "high": prices * (1 + 0.01 * k) * 1.01,
+                "low": prices * (1 + 0.01 * k) * 0.99,
+                "close": prices * (1 + 0.01 * k),
+                "volume": np.full(n, 1e6),
+            },
+            index=index,
+        )
+        for k in range(12)
+    }
+    panel = Panel.from_bars(bars, min_participation=0.0)
+
+    whole = run_portfolio(
+        panel, MomentumRanker(), initial_equity=2_000.0, warmup=100, commission_rate=0.001
+    )
+    assert whole.n_trades == 0
+    assert whole.final_equity == pytest.approx(2_000.0), "expected the silent no-op"
+
+    fractional = run_portfolio(
+        panel,
+        MomentumRanker(),
+        initial_equity=2_000.0,
+        warmup=100,
+        commission_rate=0.001,
+        lot_size=1e-6,
+    )
+    assert fractional.exposure.max() > 0.5, "fractional sizing still did not invest"
+
+
+def test_units_are_always_rounded_down_to_a_lot():
+    """Rounding up would size above the risk the strategy asked for."""
+    panel = make_panel(20, 400, seed=8)
+    for lot in (1.0, 0.5, 0.25):
+        result = run_portfolio(panel, MomentumRanker(), warmup=100, lot_size=lot)
+        for trade in result.trades:
+            multiples = trade.units / lot
+            assert multiples == pytest.approx(round(multiples)), (
+                f"{trade.symbol} holds {trade.units} which is not a multiple of {lot}"
+            )
+
+
+def test_rejects_a_non_positive_lot_size():
+    with pytest.raises(ValueError, match="lot_size must be positive"):
+        run_portfolio(make_panel(5, 300), MomentumRanker(), warmup=100, lot_size=0.0)
+
+
 def test_rejects_a_panel_shorter_than_warmup():
     with pytest.raises(ValueError, match="needs more than warmup"):
         run_portfolio(make_panel(5, 50), MomentumRanker(), warmup=200)

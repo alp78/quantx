@@ -68,6 +68,16 @@ class CCXTProvider:
         self._exchange.load_markets()
         return [Symbol(s) for s in sorted(self._exchange.symbols or [])]
 
+    def markets(self) -> dict[str, dict[str, Any]]:
+        """Venue metadata per symbol: base, quote, spot/active flags, precision.
+
+        Needed to build a universe — ``list_symbols`` cannot distinguish a spot
+        pair from a perpetual, or a coin from a leveraged token. Note that this
+        describes the venue **today**, which is why any universe derived from it
+        carries survivorship bias.
+        """
+        return dict(self._exchange.load_markets())
+
     def fetch_ohlcv(
         self,
         symbol: Symbol,

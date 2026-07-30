@@ -15,7 +15,7 @@ import json
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from loguru import logger
@@ -27,6 +27,11 @@ from quant.types import Symbol, Timeframe
 
 __all__ = ["BulkResult", "download_universe", "load_universe", "save_universe"]
 
+#: How far after the requested start stored data may begin before it is called
+#: short. A symbol that listed later legitimately starts later; this only has to
+#: be tight enough to catch a window that changed between runs.
+_COVERAGE_SLACK = timedelta(days=7)
+
 
 @dataclass(slots=True)
 class BulkResult:
@@ -35,6 +40,8 @@ class BulkResult:
     empty: list[Symbol] = field(default_factory=list)
     failed: dict[Symbol, str] = field(default_factory=dict)
     rejected: dict[Symbol, str] = field(default_factory=dict)
+    partial: dict[Symbol, str] = field(default_factory=dict)
+    """Skipped symbols whose stored window does not cover the request."""
 
     @property
     def attempted(self) -> int:
@@ -45,6 +52,7 @@ class BulkResult:
             f"{len(self.downloaded):,} stored, {len(self.skipped):,} already present, "
             f"{len(self.empty):,} empty, {len(self.rejected):,} rejected on quality, "
             f"{len(self.failed):,} failed"
+            + (f", {len(self.partial):,} skipped with short coverage" if self.partial else "")
         )
 
 
@@ -64,6 +72,51 @@ def save_universe(path: Path, symbols: Sequence[Symbol], meta: dict[str, object]
 def load_universe(path: Path) -> list[Symbol]:
     payload = json.loads(path.read_text())
     return [Symbol(s) for s in payload["symbols"]]
+
+
+def _plan(
+    provider_name: str,
+    store: BarStore,
+    symbols: Sequence[Symbol],
+    timeframe: Timeframe,
+    *,
+    since: datetime,
+    skip_existing: bool,
+    result: BulkResult,
+) -> list[Symbol]:
+    """Split the universe into what to fetch and what is already on disk.
+
+    ``exists`` answers "is there a file", not "does it cover what was asked
+    for". A file written by an earlier run over a shorter window is silently
+    trusted, and the shortfall surfaces somewhere far away: a stale BTC
+    benchmark covering one year of nine left a regime filter on for 9.4% of
+    bars, and the system read as "no setups" rather than as broken.
+
+    Short coverage is recorded rather than acted on, because a delisted symbol
+    legitimately has less data than was requested and re-fetching the whole
+    universe every run would be worse.
+    """
+    pending: list[Symbol] = []
+    for symbol in symbols:
+        if not (skip_existing and store.exists(provider_name, symbol, timeframe)):
+            pending.append(symbol)
+            continue
+
+        result.skipped.append(symbol)
+        stored = store.read(provider_name, symbol, timeframe)
+        if stored.empty or stored.index[-1] < since:
+            result.partial[symbol] = "stored data does not reach the requested window"
+        elif stored.index[0] > since + _COVERAGE_SLACK:
+            result.partial[symbol] = f"starts {stored.index[0].date()}, requested {since.date()}"
+
+    if result.partial:
+        logger.warning(
+            "{:,} skipped symbols do not cover the requested window (delisting "
+            "explains many; a changed window explains the rest) — re-run with "
+            "skip_existing=False to refetch",
+            len(result.partial),
+        )
+    return pending
 
 
 def download_universe(
@@ -88,12 +141,15 @@ def download_universe(
     """
     result = BulkResult()
 
-    pending: list[Symbol] = []
-    for symbol in symbols:
-        if skip_existing and store.exists(provider.name, symbol, timeframe):
-            result.skipped.append(symbol)
-        else:
-            pending.append(symbol)
+    pending = _plan(
+        provider.name,
+        store,
+        symbols,
+        timeframe,
+        since=since,
+        skip_existing=skip_existing,
+        result=result,
+    )
 
     logger.info(
         "universe: {:,} symbols, {:,} already stored, {:,} to fetch",

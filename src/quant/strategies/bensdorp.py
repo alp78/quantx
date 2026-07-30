@@ -29,52 +29,23 @@ import numpy as np
 import pandas as pd
 
 from quant.research.panel import Panel
+from quant.strategies.indicators import (
+    atr_frame,
+    historic_volatility,
+    index_above_sma,
+    rsi_frame,
+    sma,
+)
 from quant.types import Symbol
 
-__all__ = ["LongTrendHighMomentum", "LongTrendLowVolatility", "atr_frame", "rsi_frame"]
-
-_TRADING_DAYS = 252
-
-
-def _sma(frame: pd.DataFrame, window: int) -> pd.DataFrame:
-    return frame.rolling(window, min_periods=window).mean()
-
-
-def atr_frame(panel: Panel, window: int) -> pd.DataFrame:
-    """Wilder ATR for every symbol at once."""
-    previous_close = panel.close.shift(1)
-    true_range = (
-        pd.concat(
-            [
-                panel.high - panel.low,
-                (panel.high - previous_close).abs(),
-                (panel.low - previous_close).abs(),
-            ]
-        )
-        .groupby(level=0)
-        .max()
-    )
-    true_range = true_range.reindex(panel.index)
-    return true_range.ewm(alpha=1.0 / window, min_periods=window, adjust=False).mean()
-
-
-def rsi_frame(close: pd.DataFrame, window: int) -> pd.DataFrame:
-    """Wilder RSI for every symbol at once."""
-    delta = close.diff()
-    gain = delta.clip(lower=0.0)
-    loss = (-delta).clip(lower=0.0)
-    avg_gain = gain.ewm(alpha=1.0 / window, min_periods=window, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1.0 / window, min_periods=window, adjust=False).mean()
-    rs = avg_gain / avg_loss.replace(0.0, np.nan)
-    return (100.0 - 100.0 / (1.0 + rs)).fillna(100.0)
-
-
-def historic_volatility(close: pd.DataFrame, window: int = 100) -> pd.DataFrame:
-    """Annualised standard deviation of daily log returns, as a percentage."""
-    ratio = (close / close.shift(1)).to_numpy(dtype=np.float64)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        log_returns = pd.DataFrame(np.log(ratio), index=close.index, columns=close.columns)
-    return log_returns.rolling(window, min_periods=window).std() * np.sqrt(_TRADING_DAYS) * 100.0
+# Re-exported: these lived here before the crypto port needed them too.
+__all__ = [
+    "LongTrendHighMomentum",
+    "LongTrendLowVolatility",
+    "atr_frame",
+    "historic_volatility",
+    "rsi_frame",
+]
 
 
 @dataclass(slots=True)
@@ -149,8 +120,8 @@ class LongTrendHighMomentum(_TrendSystemBase):
             self.dollar_volume_window, min_periods=self.dollar_volume_window
         ).mean()
 
-        regime = _index_above_sma(benchmark, panel, self.index_sma)
-        setup = _sma(panel.close, self.fast_sma) > _sma(panel.close, self.slow_sma)
+        regime = index_above_sma(benchmark, panel, self.index_sma)
+        setup = sma(panel.close, self.fast_sma) > sma(panel.close, self.slow_sma)
 
         self._eligible = (
             (liquidity > self.min_dollar_volume)
@@ -216,8 +187,8 @@ class LongTrendLowVolatility(_TrendSystemBase):
         ).mean()
         volatility = historic_volatility(panel.close)
 
-        regime = _index_above_sma(benchmark, panel, self.index_sma)
-        setup = panel.close > _sma(panel.close, self.trend_sma)
+        regime = index_above_sma(benchmark, panel, self.index_sma)
+        setup = panel.close > sma(panel.close, self.trend_sma)
 
         self._eligible = (
             (liquidity > self.min_dollar_volume)
@@ -238,16 +209,3 @@ class LongTrendLowVolatility(_TrendSystemBase):
         if not np.isfinite(atr) or atr <= 0:
             return float("nan")
         return fill_price - self.atr_multiple * float(atr)
-
-
-def _index_above_sma(benchmark: pd.Series | None, panel: Panel, window: int) -> pd.Series:
-    """Market regime filter.
-
-    Without a benchmark the filter is inert (always True) rather than silently
-    absent — a missing SPY series would otherwise turn a regime-gated system
-    into an ungated one, which is a very different strategy.
-    """
-    if benchmark is None:
-        return pd.Series(True, index=panel.index)
-    aligned = benchmark.reindex(panel.index).ffill()
-    return (aligned > aligned.rolling(window, min_periods=window).mean()).fillna(False)

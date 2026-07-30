@@ -274,17 +274,26 @@ def run_portfolio(
     min_commission: float = 1.0,
     slippage_rate: float = 0.0005,
     warmup: int = 200,
+    lot_size: float = 1.0,
 ) -> PortfolioResult:
     """Run a cross-sectional system over a panel.
 
     Commission defaults follow Bensdorp's stated assumption: $0.005 per share
     with a $1.00 minimum, which is Interactive Brokers' tiered structure. Set
     ``commission_rate`` instead for a percentage venue such as a crypto exchange.
+
+    ``lot_size`` is the smallest tradeable increment. 1.0 means whole shares,
+    which is right for equities and **silently fatal for crypto**: a $20 slot in
+    a $50,000 coin is 0.0004 units, which floors to zero, so the engine places
+    no trade at all and returns a flat equity curve rather than an error. Pass
+    something like ``1e-6`` for a venue that trades fractions.
     """
     if panel.n_bars <= warmup:
         raise ValueError(f"panel has {panel.n_bars} bars, needs more than warmup={warmup}")
     if initial_equity <= 0:
         raise ValueError(f"initial_equity must be positive, got {initial_equity}")
+    if lot_size <= 0:
+        raise ValueError(f"lot_size must be positive, got {lot_size}")
 
     strategy.prepare(panel, benchmark)
     market = _Market.of(panel)
@@ -325,6 +334,7 @@ def run_portfolio(
                 cash=cash,
                 slippage_rate=slippage_rate,
                 fees=fees,
+                lot_size=lot_size,
             )
             if opened is not None:
                 position, spend, cost = opened
@@ -382,6 +392,7 @@ def _try_enter(
     cash: float,
     slippage_rate: float,
     fees: dict[str, float],
+    lot_size: float = 1.0,
 ) -> tuple[Position, float, float] | None:
     """Open a position at bar ``i``'s open. Returns (position, cash spent, costs)."""
     price = market.open[i, market.column[symbol]]
@@ -395,18 +406,18 @@ def _try_enter(
     if not np.isfinite(stop) or stop <= 0 or stop >= price:
         return None
 
-    units = float(
-        np.floor(
-            position_size(
-                equity=equity,
-                entry_price=float(price),
-                stop_price=float(stop),
-                risk_fraction=strategy.risk_fraction,
-                max_position_fraction=strategy.max_position_fraction,
-            )
-        )
+    raw_units = position_size(
+        equity=equity,
+        entry_price=float(price),
+        stop_price=float(stop),
+        risk_fraction=strategy.risk_fraction,
+        max_position_fraction=strategy.max_position_fraction,
     )
-    if units < 1:
+    # Round down to a whole lot. Never round up: that would size above the risk
+    # the strategy asked for, which is the one direction that must not happen
+    # silently.
+    units = float(np.floor(raw_units / lot_size) * lot_size)
+    if units < lot_size:
         return None
 
     fill = float(price) * (1.0 + slippage_rate)
