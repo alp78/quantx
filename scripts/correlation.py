@@ -44,7 +44,7 @@ from quant.data.store import BarStore
 from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, run_portfolio
-from quant.research.tax import assess_safe_harbour
+from quant.research.tax import SAFE_HARBOUR_TURNOVER, annual_turnover, assess_safe_harbour
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.strategies.targets import StopPolicy
 from quant.types import Symbol, Timeframe
@@ -102,6 +102,43 @@ def diversification_ratio(ret_a: pd.Series, ret_b: pd.Series) -> tuple[float, fl
     weighted = 0.5 * vol_a + 0.5 * vol_b
     ratio = weighted / vol_blend if vol_blend > 0 else 0.0
     return vol_a, vol_b, vol_blend, ratio
+
+
+def equal_risk_weights(vol_a: float, vol_b: float) -> tuple[float, float]:
+    """Weights giving each system the same contribution to portfolio variance.
+
+    For **two** assets this is exactly inverse-volatility weighting, and the
+    correlation drops out. Writing x = w_a*vol_a and y = w_b*vol_b, equal risk
+    contribution requires x(x + y*rho) = y(y + x*rho), so x^2 = y^2 and
+    w_a*vol_a = w_b*vol_b for any rho. That is a genuinely exact result here,
+    not the usual inverse-vol approximation — it stops being exact at three
+    assets.
+    """
+    if vol_a <= 0 or vol_b <= 0:
+        return 0.5, 0.5
+    inv_a, inv_b = 1.0 / vol_a, 1.0 / vol_b
+    total = inv_a + inv_b
+    return inv_a / total, inv_b / total
+
+
+def print_turnover_table(one: PortfolioResult, four: PortfolioResult) -> None:
+    """Per-year turnover, so a breach can be attributed rather than just counted.
+
+    The aggregate says "outside the safe harbour" and stops. The table says
+    *which years*, which is the difference between a permanent property of the
+    system and an artefact of one regime.
+    """
+    t_one = annual_turnover(one.trades, one.equity)
+    t_four = annual_turnover(four.trades, four.equity)
+    years = sorted(set(t_one.index) | set(t_four.index))
+
+    print(f"\n  annual turnover (limit {SAFE_HARBOUR_TURNOVER:.0f}x)")
+    print(f"    {'year':<8}{'System 1':>12}{'System 4':>12}")
+    for year in years:
+        a = float(t_one.get(year, float("nan")))
+        b = float(t_four.get(year, float("nan")))
+        flag = " <-- breach" if max(a, b) > SAFE_HARBOUR_TURNOVER else ""
+        print(f"    {year:<8}{a:>11.2f}x{b:>11.2f}x{flag}")
 
 
 def to_monthly(equity: pd.Series) -> pd.Series:
@@ -175,13 +212,34 @@ def report(one: PortfolioResult, four: PortfolioResult) -> int:
         f"{max_drawdown(four.equity):>12.2%}{max_drawdown(blend_equity):>12.2%}"
     )
     print(f"  {'volatility':<22}{vol_1:>11.1%}{vol_4:>12.1%}{vol_blend:>12.1%}")
+    mar = [
+        cagr(e, EQUITY_PERIODS) / abs(max_drawdown(e)) if max_drawdown(e) < 0 else 0.0
+        for e in (one.equity, four.equity, blend_equity)
+    ]
+    print(f"  {'MAR':<22}{mar[0]:>11.2f}{mar[1]:>12.2f}{mar[2]:>12.2f}")
     print(f"  {'trades':<22}{one.n_trades:>11,}{four.n_trades:>12,}{'':>12}")
+    # Equal-risk rather than equal-capital. The 50/50 column above earns less
+    # than System 1 alone at a similar MAR, which is an argument against that
+    # particular blend, not against blending.
+    w1, w4 = equal_risk_weights(vol_1, vol_4)
+    norm_1 = one.equity / one.equity.iloc[0]
+    norm_4 = four.equity / four.equity.iloc[0]
+    risk_parity = w1 * norm_1 + w4 * norm_4
+    rp_cagr = cagr(risk_parity, EQUITY_PERIODS)
+    rp_dd = max_drawdown(risk_parity)
+    rp_vol = float((w1 * ret_1 + w4 * ret_4).std() * np.sqrt(EQUITY_PERIODS))
     print(f"  {'-' * 58}")
-
+    print(f"  equal-risk blend  {w1:.0%} System 1 / {w4:.0%} System 4")
+    print(f"    {'CAGR':<20}{rp_cagr:>11.2%}")
+    print(f"    {'max drawdown':<20}{rp_dd:>11.2%}")
+    print(f"    {'volatility':<20}{rp_vol:>11.1%}")
+    print(f"    {'MAR':<20}{(rp_cagr / abs(rp_dd) if rp_dd < 0 else 0.0):>11.2f}")
+    print(f"  {'-' * 58}")
     for label, result in (("System 1", one), ("System 4", four)):
         harbour = assess_safe_harbour(result.trades, result.equity)
         print(f"  {label} safe harbour: {harbour}")
 
+    print_turnover_table(one, four)
     print(f"  {'-' * 58}")
     print(f"  daily return correlation      {daily:>10.3f}")
     print(f"  monthly return correlation    {monthly:>10.3f}")
