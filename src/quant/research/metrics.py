@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from quant.research.engine import BacktestResult, Trade
+from quant.research.tax import assess_safe_harbour
 
 __all__ = [
     "CRYPTO_PERIODS",
@@ -136,6 +137,18 @@ class PerformanceSummary:
     total_costs: float
     final_equity: float
 
+    turnover: float
+    """Worst calendar year's transaction volume, as a multiple of opening value.
+
+    A tax constraint, not a performance one — see :mod:`quant.research.tax`. It
+    lives in the same object as the return metrics precisely because the two
+    have to be read together: a parameter set that wins on CAGR while pushing
+    turnover past 5x is worse after tax, and no return metric can show that.
+    """
+
+    held_to_term: float
+    """Fraction of closed positions held at least six months."""
+
     def __str__(self) -> str:
         return "\n".join(
             [
@@ -150,6 +163,8 @@ class PerformanceSummary:
                 f"  trades         {self.n_trades:>10d}",
                 f"  costs paid     {self.total_costs:>10,.2f}",
                 f"  final equity   {self.final_equity:>10,.2f}",
+                f"  turnover       {self.turnover:>10.2f}x worst year",
+                f"  held 6m+       {self.held_to_term:>10.1%} of exits",
             ]
         )
 
@@ -160,6 +175,7 @@ def summarise(result: BacktestResult, periods_per_year: int = CRYPTO_PERIODS) ->
     drawdown = max_drawdown(result.equity)
     # MAR is CAGR over max drawdown — return per unit of the worst pain.
     mar = growth / abs(drawdown) if drawdown < 0 else 0.0
+    harbour = assess_safe_harbour(result.trades, result.equity)
 
     return PerformanceSummary(
         total_return=result.total_return,
@@ -173,4 +189,6 @@ def summarise(result: BacktestResult, periods_per_year: int = CRYPTO_PERIODS) ->
         n_trades=result.n_trades,
         total_costs=result.total_costs,
         final_equity=result.final_equity,
+        turnover=harbour.worst_turnover,
+        held_to_term=harbour.held_to_term,
     )

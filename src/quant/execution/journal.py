@@ -20,7 +20,7 @@ never reconciles.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -30,6 +30,7 @@ from pathlib import Path
 from loguru import logger
 
 from quant.execution.state import OrderRecord, OrderState
+from quant.strategies.targets import PositionState
 from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, OrderType, Symbol
 
 __all__ = ["OrderJournal"]
@@ -91,6 +92,21 @@ CREATE TABLE IF NOT EXISTS baseline (
     symbol      TEXT PRIMARY KEY,
     quantity    TEXT NOT NULL,
     accepted_at TEXT NOT NULL
+);
+
+-- Per-position stop state. The venue knows the quantity and the average price;
+-- it does not know the high-water mark a trailing stop is measured from, and
+-- that number cannot be recomputed from today's price. A process that restarts
+-- without it resets every trailing stop to its initial level and gives back
+-- gains it had already locked in, with no error and no log line.
+CREATE TABLE IF NOT EXISTS positions (
+    symbol      TEXT PRIMARY KEY,
+    units       TEXT NOT NULL,
+    entry_price TEXT NOT NULL,
+    entry_bar   INTEGER NOT NULL,
+    stop        TEXT NOT NULL,
+    high_water  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
 );
 """
 
@@ -401,6 +417,63 @@ class OrderJournal:
             closing(conn.execute("SELECT symbol, quantity FROM baseline")) as cursor,
         ):
             return {Symbol(r["symbol"]): Decimal(r["quantity"]) for r in cursor.fetchall()}
+
+    # -- position state ---------------------------------------------------
+
+    def save_positions(self, positions: Mapping[Symbol, PositionState]) -> None:
+        """Replace the recorded stop state with ``positions``.
+
+        Written as a whole set rather than per symbol: the planner produces the
+        complete book each cycle, and a partial update would leave a closed
+        position's stop state behind to be re-adopted on the next restart.
+        """
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM positions")
+            conn.executemany(
+                "INSERT INTO positions "
+                "(symbol, units, entry_price, entry_bar, stop, high_water, updated_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                [
+                    (
+                        str(symbol),
+                        repr(state.units),
+                        repr(state.entry_price),
+                        state.entry_bar,
+                        repr(state.stop),
+                        repr(state.high_water),
+                        now,
+                    )
+                    for symbol, state in positions.items()
+                ],
+            )
+
+    def positions(self) -> dict[Symbol, PositionState]:
+        """Stop state as of the last cycle that saved it.
+
+        ``repr`` round-trips a float exactly, so a stop read back here is the
+        stop that was written — not a decimal approximation of it that could
+        drift a position's exit by a bar.
+        """
+        with (
+            self._connect() as conn,
+            closing(
+                conn.execute(
+                    "SELECT symbol, units, entry_price, entry_bar, stop, high_water FROM positions"
+                )
+            ) as cursor,
+        ):
+            return {
+                Symbol(row["symbol"]): PositionState(
+                    symbol=Symbol(row["symbol"]),
+                    units=float(row["units"]),
+                    entry_price=float(row["entry_price"]),
+                    entry_bar=int(row["entry_bar"]),
+                    stop=float(row["stop"]),
+                    high_water=float(row["high_water"]),
+                )
+                for row in cursor.fetchall()
+            }
 
     # -- cycles -----------------------------------------------------------
 

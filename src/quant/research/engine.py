@@ -54,6 +54,16 @@ class Trade:
     def bars_held(self) -> pd.Timedelta:
         return self.exit_time - self.entry_time
 
+    @property
+    def entry_value(self) -> float:
+        """Absolute notional bought or sold to open. Unsigned: a short sale is
+        still transaction volume for the purposes of ``research.tax``."""
+        return abs(self.quantity) * self.entry_price
+
+    @property
+    def exit_value(self) -> float:
+        return abs(self.quantity) * self.exit_price
+
 
 @dataclass(slots=True)
 class BacktestResult:

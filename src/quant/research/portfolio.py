@@ -25,6 +25,7 @@ at one it could not have got.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -32,10 +33,20 @@ import numpy as np
 import pandas as pd
 
 from quant.research.panel import Panel
-from quant.risk.sizing import position_size
+from quant.strategies.targets import (
+    Entry,
+    Exit,
+    PositionState,
+    Quote,
+    SizingRules,
+    StopPolicy,
+    evaluate_exits,
+    plan_entries,
+    ratchet_stops,
+)
 from quant.types import Symbol
 
-__all__ = ["PortfolioResult", "PortfolioStrategy", "Position", "run_portfolio"]
+__all__ = ["PortfolioResult", "PortfolioStrategy", "run_portfolio"]
 
 
 class PortfolioStrategy(Protocol):
@@ -75,22 +86,17 @@ class PortfolioStrategy(Protocol):
 
 
 @dataclass(slots=True)
-class Position:
-    symbol: Symbol
-    units: float
-    entry_price: float
-    entry_time: pd.Timestamp
-    entry_bar: int
-    stop: float
-    high_water: float
-    costs: float = 0.0
+class _Book:
+    """Backtest-only bookkeeping alongside a position's shared state.
 
-    def update_trailing(self, close: float, trailing_pct: float) -> None:
-        """Ratchet the stop upward. It never moves down."""
-        self.high_water = max(self.high_water, close)
-        if trailing_pct > 0:
-            trailed = self.high_water * (1.0 - trailing_pct)
-            self.stop = max(self.stop, trailed)
+    Kept separate from :class:`~quant.strategies.targets.PositionState` on
+    purpose: that class is exactly what a live process has to journal, and
+    padding it with accounting the venue already tracks would mean persisting
+    fields nobody reads back.
+    """
+
+    entry_time: pd.Timestamp
+    costs: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +130,14 @@ class PortfolioTrade:
     @property
     def days_held(self) -> pd.Timedelta:
         return self.exit_time - self.entry_time
+
+    @property
+    def entry_value(self) -> float:
+        return abs(self.units) * self.entry_price
+
+    @property
+    def exit_value(self) -> float:
+        return abs(self.units) * self.exit_price
 
 
 @dataclass(slots=True)
@@ -226,6 +240,29 @@ class _Market:
             ),
         )
 
+    def quote(self, i: int, symbol: Symbol) -> Quote:
+        """Bar ``i`` for one symbol, as the shared decision layer expects it.
+
+        Built per symbol rather than per bar: a bar spans 15,000 columns, and
+        only the ten held plus the ten ranked are ever asked about.
+        """
+        col = self.column[symbol]
+
+        def price(field: np.ndarray) -> float:
+            value = field[i, col]
+            return float(value) if np.isfinite(value) and value > 0 else 0.0
+
+        return Quote(
+            open=price(self.open),
+            high=price(self.high),
+            low=price(self.low),
+            close=price(self.close),
+            is_final=i >= int(self.last_bar[col]),
+        )
+
+    def quotes(self, i: int, symbols: Iterable[Symbol]) -> dict[Symbol, Quote]:
+        return {s: self.quote(i, s) for s in symbols if s in self.column}
+
     def last_price(self, i: int, symbol: Symbol) -> float:
         """Most recent finite close at or before bar ``i``.
 
@@ -263,7 +300,7 @@ def _costs_for(
     return max(min_commission, abs(shares) * commission_per_share)
 
 
-def run_portfolio(
+def run_portfolio(  # noqa: PLR0915 — a five-phase event loop, documented as one
     panel: Panel,
     strategy: PortfolioStrategy,
     *,
@@ -275,6 +312,7 @@ def run_portfolio(
     slippage_rate: float = 0.0005,
     warmup: int = 200,
     lot_size: float = 1.0,
+    stop_policy: StopPolicy = StopPolicy.RESTING,
 ) -> PortfolioResult:
     """Run a cross-sectional system over a panel.
 
@@ -287,6 +325,16 @@ def run_portfolio(
     a $50,000 coin is 0.0004 units, which floors to zero, so the engine places
     no trade at all and returns a flat equity curve rather than an error. Pass
     something like ``1e-6`` for a venue that trades fractions.
+
+    ``stop_policy`` selects whether the venue holds the stop or this process
+    evaluates it — see :class:`~quant.strategies.targets.StopPolicy`. It
+    defaults to ``RESTING``, which is what whole-share equity trading supports;
+    a venue that cannot hold a stop on the position size being traded must be
+    backtested with ``EVALUATED`` or its drawdowns are fiction.
+
+    Every decision this makes comes from :mod:`quant.strategies.targets`, which
+    is the same module the live cycle uses. That shared path is what
+    ``tests/test_parity.py`` gates on.
     """
     if panel.n_bars <= warmup:
         raise ValueError(f"panel has {panel.n_bars} bars, needs more than warmup={warmup}")
@@ -305,11 +353,21 @@ def run_portfolio(
         "min_commission": min_commission,
     }
 
+    rules = SizingRules(
+        max_positions=strategy.max_positions,
+        risk_fraction=strategy.risk_fraction,
+        max_position_fraction=strategy.max_position_fraction,
+        trailing_stop_pct=strategy.trailing_stop_pct,
+        lot_size=lot_size,
+    )
+
     cash = initial_equity
-    positions: dict[Symbol, Position] = {}
+    positions: dict[Symbol, PositionState] = {}
+    books: dict[Symbol, _Book] = {}
     trades: list[PortfolioTrade] = []
     total_costs = 0.0
-    pending: list[Symbol] = []
+    pending_entries: list[Entry] = []
+    pending_exits: list[Exit] = []
 
     equity_curve = np.empty(panel.n_bars, dtype=np.float64)
     exposure_curve = np.zeros(panel.n_bars, dtype=np.float64)
@@ -317,60 +375,102 @@ def run_portfolio(
     def holdings_value(i: int) -> float:
         return sum(p.units * market.last_price(i, p.symbol) for p in positions.values())
 
+    def close_out(symbol: Symbol, i: int, time: pd.Timestamp, price: float, reason: str) -> None:
+        nonlocal cash, total_costs
+        position, book = positions.pop(symbol), books.pop(symbol)
+        trade, proceeds, cost = _settle_exit(
+            position,
+            book,
+            market,
+            i=i,
+            time=time,
+            price=price,
+            reason=reason,
+            slippage_rate=slippage_rate,
+            fees=fees,
+        )
+        cash += proceeds
+        total_costs += cost
+        trades.append(trade)
+
+    def execute_pending(i: int, time: pd.Timestamp) -> None:
+        """Yesterday's decisions, executed at today's open.
+
+        Deferred exits go first: they free both a slot and the cash a deferred
+        entry may need, which is the order a real morning has.
+        """
+        nonlocal cash, total_costs
+        for closing in pending_exits:
+            if closing.symbol not in positions:
+                continue
+            quote = market.quote(i, closing.symbol)
+            price = quote.open if quote.open > 0 else market.last_price(i, closing.symbol)
+            close_out(closing.symbol, i, time, price, closing.reason)
+
+        for entry in pending_entries:
+            if entry.symbol in positions or len(positions) >= rules.max_positions:
+                continue
+            opened = _fill_entry(
+                entry, i, market, cash=cash, slippage_rate=slippage_rate, fees=fees
+            )
+            if opened is None:
+                continue
+            position, spend, cost = opened
+            cash -= spend
+            total_costs += cost
+            positions[entry.symbol] = position
+            books[entry.symbol] = _Book(entry_time=time, costs=cost)
+
+    def take_exits(i: int, time: pd.Timestamp) -> list[Exit]:
+        """Close what the policy says to close; defer what it cannot price yet."""
+        deferred: list[Exit] = []
+        quotes = market.quotes(i, positions)
+        for closing in evaluate_exits(positions, quotes, i, policy=stop_policy):
+            if closing.price is not None:
+                close_out(closing.symbol, i, time, closing.price, closing.reason)
+            elif closing.reason == "delisted":
+                # Nothing left to trade against, so the mark *is* the exit.
+                close_out(
+                    closing.symbol, i, time, market.last_price(i, closing.symbol), closing.reason
+                )
+            else:
+                deferred.append(closing)
+        return deferred
+
     for i in range(panel.n_bars):
         time = index[i]
 
-        # -- 1. fill yesterday's decisions at today's open -----------------
-        for symbol in pending:
-            if symbol in positions or len(positions) >= strategy.max_positions:
-                continue
-            opened = _try_enter(
-                symbol,
-                i,
-                time,
-                market,
-                strategy,
-                equity=cash + holdings_value(i),
-                cash=cash,
-                slippage_rate=slippage_rate,
-                fees=fees,
-                lot_size=lot_size,
-            )
-            if opened is not None:
-                position, spend, cost = opened
-                cash -= spend
-                total_costs += cost
-                positions[symbol] = position
-        pending = []
+        # -- 1. yesterday's decisions execute at today's open ---------------
+        execute_pending(i, time)
+        pending_exits = []
+        pending_entries = []
 
-        # -- 2. exits, checked against today's low -------------------------
-        for symbol in list(positions):
-            closed = _try_exit(
-                positions[symbol],
-                i,
-                time,
-                market,
-                strategy,
-                slippage_rate=slippage_rate,
-                fees=fees,
-            )
-            if closed is not None:
-                trade, proceeds, cost = closed
-                cash += proceeds
-                total_costs += cost
-                trades.append(trade)
-                del positions[symbol]
+        # -- 2. exits, per the stop policy ----------------------------------
+        pending_exits = take_exits(i, time)
 
-        # -- 3. mark to market ---------------------------------------------
+        # -- 3. ratchet trailing stops on today's close ---------------------
+        positions = ratchet_stops(positions, market.quotes(i, positions), rules.trailing_stop_pct)
+
+        # -- 4. mark to market ----------------------------------------------
         held = holdings_value(i)
         equity = cash + held
         equity_curve[i] = equity
         exposure_curve[i] = held / equity if equity > 0 else 0.0
 
-        # -- 4. decide tomorrow's entries at today's close -----------------
-        free_slots = strategy.max_positions - len(positions)
-        if free_slots > 0 and i >= warmup and i + 1 < panel.n_bars:
-            pending = [s for s in strategy.ranked_candidates(i) if s not in positions][:free_slots]
+        # -- 5. decide tomorrow's entries at today's close ------------------
+        if i >= warmup and i + 1 < panel.n_bars:
+            pending_entries = _plan_next(
+                strategy,
+                market,
+                i,
+                positions,
+                equity=equity,
+                cash=cash,
+                rules=rules,
+                # A position decided out this bar no longer holds a slot: its
+                # sell and the replacement buy are submitted together.
+                exiting={closing.symbol for closing in pending_exits},
+            )
 
     return PortfolioResult(
         equity=pd.Series(equity_curve, index=index, name="equity"),
@@ -381,122 +481,107 @@ def run_portfolio(
     )
 
 
-def _try_enter(
-    symbol: Symbol,
-    i: int,
-    time: pd.Timestamp,
-    market: _Market,
+def _plan_next(
     strategy: PortfolioStrategy,
+    market: _Market,
+    i: int,
+    positions: dict[Symbol, PositionState],
     *,
     equity: float,
     cash: float,
+    rules: SizingRules,
+    exiting: Collection[Symbol] = (),
+) -> list[Entry]:
+    """Rank, stop, and size tomorrow's entries using only bar ``i``'s close."""
+    ranked = strategy.ranked_candidates(i)
+    candidates = market.quotes(i, ranked)
+    stops = {
+        symbol: strategy.initial_stop(symbol, i, quote.close)
+        for symbol, quote in candidates.items()
+        if quote.close > 0
+    }
+    return plan_entries(
+        ranked,
+        positions,
+        candidates,
+        stops,
+        equity=equity,
+        cash=cash,
+        rules=rules,
+        exiting=exiting,
+    )
+
+
+def _fill_entry(
+    entry: Entry,
+    i: int,
+    market: _Market,
+    *,
+    cash: float,
     slippage_rate: float,
     fees: dict[str, float],
-    lot_size: float = 1.0,
-) -> tuple[Position, float, float] | None:
-    """Open a position at bar ``i``'s open. Returns (position, cash spent, costs)."""
-    price = market.open[i, market.column[symbol]]
+) -> tuple[PositionState, float, float] | None:
+    """Execute a planned entry at bar ``i``'s open.
+
+    The *quantity* was fixed last night by ``plan_entries``; only the price is
+    discovered here. That split is the whole point of the bridge: a live process
+    has to name a quantity before the open exists, so a backtest that sizes from
+    the open is measuring a system nobody can trade.
+    """
+    price = market.open[i, market.column[entry.symbol]]
     if not np.isfinite(price) or price <= 0:
         return None
 
-    stop = strategy.initial_stop(symbol, i, float(price))
-    # A stop at or below zero means the ATR multiple exceeds the entire share
-    # price — the position cannot be risk-sized at all, so skip it. Synthetic
-    # random walks never produce this; distressed real stocks do, routinely.
-    if not np.isfinite(stop) or stop <= 0 or stop >= price:
-        return None
-
-    raw_units = position_size(
-        equity=equity,
-        entry_price=float(price),
-        stop_price=float(stop),
-        risk_fraction=strategy.risk_fraction,
-        max_position_fraction=strategy.max_position_fraction,
-    )
-    # Round down to a whole lot. Never round up: that would size above the risk
-    # the strategy asked for, which is the one direction that must not happen
-    # silently.
-    units = float(np.floor(raw_units / lot_size) * lot_size)
-    if units < lot_size:
-        return None
-
     fill = float(price) * (1.0 + slippage_rate)
-    commission = _costs_for(units * fill, market.shares(i, market.column[symbol], units), **fees)
-    cost = commission + units * float(price) * slippage_rate
-    spend = units * fill + commission
+    commission = _costs_for(
+        entry.units * fill, market.shares(i, market.column[entry.symbol], entry.units), **fees
+    )
+    cost = commission + entry.units * float(price) * slippage_rate
+    spend = entry.units * fill + commission
     if cash < spend:
         return None
 
-    position = Position(
-        symbol=symbol,
-        units=units,
+    position = PositionState(
+        symbol=entry.symbol,
+        units=entry.units,
         entry_price=float(price),
-        entry_time=time,
         entry_bar=i,
-        stop=float(stop),
+        stop=entry.stop,
         high_water=float(price),
-        costs=cost,
     )
     return position, spend, cost
 
 
-def _try_exit(
-    position: Position,
+def _settle_exit(
+    position: PositionState,
+    book: _Book,
+    market: _Market,
+    *,
     i: int,
     time: pd.Timestamp,
-    market: _Market,
-    strategy: PortfolioStrategy,
-    *,
+    price: float,
+    reason: str,
     slippage_rate: float,
     fees: dict[str, float],
-) -> tuple[PortfolioTrade, float, float] | None:
-    """Close a position if delisted or stopped. Returns (trade, proceeds, costs)."""
+) -> tuple[PortfolioTrade, float, float]:
+    """Book the accounting for a decided exit. The decision was made elsewhere."""
     col = market.column[position.symbol]
-    close = market.close[i, col]
+    commission = _costs_for(position.units * price, market.shares(i, col, position.units), **fees)
+    cost = commission + position.units * price * slippage_rate
+    proceeds = position.units * price * (1.0 - slippage_rate) - commission
 
-    if not (np.isfinite(close) and close > 0):
-        # A missing bar is only a delisting if the symbol never trades again.
-        # Otherwise it is a halt or a hole in the vendor's history, and the
-        # position rides through it — 25% of this universe has such gaps, and
-        # liquidating on each one turns a trend system into a day-trading one.
-        if i < market.last_bar[col]:
-            return None
-        exit_price = market.last_price(i, position.symbol)
-        reason = "delisted"
-    else:
-        # "The day after entering the trade, place a stop-loss below the
-        # execution price of five times the ATR" — Bensdorp, System 1. The stop
-        # is not resting on the entry bar, so a position cannot be stopped out
-        # on the day it is opened.
-        low = market.low[i, col]
-        resting = i > position.entry_bar
-        if not (resting and np.isfinite(low) and low > 0 and low <= position.stop):
-            position.update_trailing(float(close), strategy.trailing_stop_pct)
-            return None
-        # A gap through the stop fills at the open, not at the stop price.
-        open_ = market.open[i, col]
-        valid_open = np.isfinite(open_) and open_ > 0
-        exit_price = min(float(open_), position.stop) if valid_open else position.stop
-        reason = "stop"
-
-    commission = _costs_for(
-        position.units * exit_price, market.shares(i, col, position.units), **fees
-    )
-    cost = commission + position.units * exit_price * slippage_rate
-    proceeds = position.units * exit_price * (1.0 - slippage_rate) - commission
-
-    gross = (exit_price - position.entry_price) * position.units
+    gross = (price - position.entry_price) * position.units
     trade = PortfolioTrade(
         symbol=position.symbol,
-        entry_time=position.entry_time,
+        entry_time=book.entry_time,
         exit_time=time,
         entry_bar=position.entry_bar,
         exit_bar=i,
         entry_price=position.entry_price,
-        exit_price=exit_price,
+        exit_price=price,
         units=position.units,
-        costs=position.costs + cost,
-        pnl=gross - position.costs - cost,
+        costs=book.costs + cost,
+        pnl=gross - book.costs - cost,
         exit_reason=reason,
     )
     return trade, proceeds, cost

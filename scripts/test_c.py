@@ -64,6 +64,7 @@ from quant.data.store import BarStore
 from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown, max_drawdown_duration
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, PortfolioStrategy, run_portfolio
+from quant.research.tax import assess_safe_harbour
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.types import Symbol, Timeframe
 
@@ -184,6 +185,17 @@ def report(spec: Published, system: PortfolioStrategy, result: PortfolioResult) 
     print(f"  {'longest DD (bars)':<18}{'':>11} {max_drawdown_duration(result.equity):>11,}")
     print(f"  {'volatility':<18}{'':>11} {volatility:>11.1%}")
     print(f"  {'costs paid':<18}{'':>11} {result.total_costs:>11,.0f}")
+    print(f"  {'-' * 42}")
+    # Circular 36. Not gated — a Bensdorp system is what it is, and failing the
+    # safe harbour is a decision to take with a fiduciary, not a bug to fix. But
+    # it is measured and printed every run, because an unmeasured constraint is
+    # one that gets discovered at assessment time.
+    harbour = assess_safe_harbour(result.trades, result.equity)
+    print(f"  {'turnover (worst)':<18}{'':>11} {harbour.worst_turnover:>10.2f}x")
+    print(f"  {'turnover (median)':<18}{'':>11} {harbour.median_turnover:>10.2f}x")
+    print(f"  {'held 6m+':<18}{'':>11} {harbour.held_to_term:>10.1%}")
+    print(f"  {'median hold':<18}{'':>11} {harbour.median_hold_days:>10.0f}d")
+    print(f"  {'safe harbour':<18}{'':>11} {'yes' if harbour.ok else 'NO':>11}")
     print(f"  {'-' * 42}")
     # Exit reasons are the fastest diagnostic when the shape is wrong: a trend
     # system should exit almost entirely on stops. A large "delisted" count means

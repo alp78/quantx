@@ -20,6 +20,7 @@ from quant.research.portfolio import run_portfolio
 from quant.research.synthetic import random_walk_bars
 from quant.risk.sizing import atr as atr_single
 from quant.strategies.bensdorp import LongTrendHighMomentum, atr_frame, rsi_frame
+from quant.strategies.targets import CASH_BUFFER
 from quant.types import Symbol
 
 PRICE_COLUMNS = ("open", "high", "low", "close")
@@ -624,8 +625,18 @@ def test_buy_and_hold_accounting_is_exact():
         warmup=warmup,
     )
 
-    entry_price = prices[warmup + 1]  # decided at the close of `warmup`, filled next open
-    units = float(np.floor(100_000.0 / entry_price))
+    # Two different bars, and the distinction is the whole parity contract:
+    # the *quantity* is fixed at the decision bar's close, because a live process
+    # has to name a size before tomorrow's open exists. Only the *price* is
+    # discovered at the fill. Sizing from the fill price would make the backtest
+    # measure a system nobody can trade.
+    size_price = prices[warmup]  # close of the decision bar
+    entry_price = prices[warmup + 1]  # open of the fill bar
+    # Cash is committed at the close too, so the buffer binds before the risk
+    # cap does at 100% allocation. Without it this order would cost more than
+    # the account holds by the time it fills, and be dropped entirely.
+    spendable = 100_000.0 * (1.0 - CASH_BUFFER)
+    units = float(np.floor(min(100_000.0, spendable) / size_price))
     expected = (100_000.0 - units * entry_price) + units * prices[-1]
 
     assert result.n_trades == 0, "a rising series should never stop out"

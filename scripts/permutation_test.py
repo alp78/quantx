@@ -1,0 +1,170 @@
+"""Is there anything here at all?
+
+    .quant/bin/python scripts/permutation_test.py --symbols 400 --permutations 100
+    .quant/bin/python scripts/permutation_test.py --system 4 --statistic sharpe
+
+Runs the whole pipeline on the real panel, then on panels whose returns have
+been shuffled — same distributions, same listing windows, same cross-sectional
+co-movement, no trend. If the real result is not clearly outside that
+distribution, the system has not demonstrated an edge.
+
+See :mod:`quant.research.permutation` for what the null preserves and destroys,
+and why permuting every symbol on one shared calendar is the correct null for a
+cross-sectional trend system.
+
+**This is expensive.** Each permutation is a full backtest, so the full
+13,886-symbol universe is not the place to start. ``--symbols`` takes a
+deterministic random subsample; the observed and permuted runs use the *same*
+subsample, so the comparison is valid even though the subsample is not the
+production universe. Start at a few hundred symbols and a hundred permutations,
+and scale up once the shape is clear.
+
+A p-value here is a floor on plausibility, not a green light. Passing means the
+result is not obviously noise; it says nothing about whether the edge survives
+costs, capacity, or the next decade.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import UTC, datetime
+
+import numpy as np
+import pandas as pd
+from loguru import logger
+
+from quant.config import settings
+from quant.data.bulk import load_universe
+from quant.data.store import BarStore
+from quant.research.metrics import EQUITY_PERIODS, cagr, sharpe
+from quant.research.panel import Panel
+from quant.research.permutation import PermutationResult, panel_permutation_test
+from quant.research.portfolio import run_portfolio
+from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quant.types import Symbol, Timeframe
+
+UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
+BENCHMARK = Symbol("SPY.US")
+END = datetime(2019, 12, 31, tzinfo=UTC)
+WARMUP = 250
+INITIAL_EQUITY = 100_000.0
+
+BUILDERS = {"1": LongTrendHighMomentum, "4": LongTrendLowVolatility}
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--system", choices=sorted(BUILDERS), default="1")
+    parser.add_argument("--permutations", type=int, default=100)
+    parser.add_argument(
+        "--symbols",
+        type=int,
+        default=400,
+        help="deterministic random subsample of the universe. 0 uses all of it, which takes hours.",
+    )
+    parser.add_argument("--start", type=int, default=1995)
+    parser.add_argument("--statistic", choices=("cagr", "sharpe"), default="cagr")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--alpha", type=float, default=0.05, help="significance level for the exit code"
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    start = datetime(args.start, 1, 1, tzinfo=UTC)
+
+    store = BarStore(settings.parquet_dir)
+    if not UNIVERSE_PATH.exists():
+        logger.error("universe not built — run scripts/build_universe.py")
+        return 1
+
+    universe = load_universe(UNIVERSE_PATH)
+    if args.symbols > 0 and args.symbols < len(universe):
+        picker = np.random.default_rng(args.seed)
+        chosen = picker.choice(len(universe), size=args.symbols, replace=False)
+        universe = [universe[int(i)] for i in sorted(chosen)]
+        logger.info("subsampled {} symbols with seed {}", len(universe), args.seed)
+
+    bars: dict[Symbol, pd.DataFrame] = {}
+    for symbol in universe:
+        frame = store.read("eodhd", symbol, Timeframe.D1, since=start, until=END)
+        if len(frame) >= 250:
+            bars[symbol] = frame
+    if not bars:
+        raise SystemExit("no symbols in the store — run scripts/build_universe.py first")
+
+    panel = Panel.from_bars(bars)
+    logger.info("{}", panel)
+
+    frame = store.read("eodhd", BENCHMARK, Timeframe.D1, since=start, until=END)
+    if frame.empty:
+        logger.error("{} not in the store; the regime filter needs it", BENCHMARK)
+        return 1
+
+    build = BUILDERS[args.system]
+
+    def statistic(p: Panel, benchmark: pd.Series | None) -> float:
+        result = run_portfolio(
+            p,
+            build(),
+            benchmark=benchmark,
+            initial_equity=INITIAL_EQUITY,
+            warmup=WARMUP,
+        )
+        if args.statistic == "sharpe":
+            return sharpe(result.returns, EQUITY_PERIODS)
+        return cagr(result.equity, EQUITY_PERIODS)
+
+    outcome = panel_permutation_test(
+        panel,
+        statistic,
+        benchmark=frame["close"],
+        n_permutations=args.permutations,
+        seed=args.seed,
+    )
+
+    return report(outcome, panel, args)
+
+
+def report(outcome: PermutationResult, panel: Panel, args: argparse.Namespace) -> int:
+    samples = np.asarray(outcome.samples, dtype=np.float64)
+    print(f"\n{'=' * 62}")
+    print(f"  PERMUTATION TEST — System {args.system}, statistic {args.statistic}")
+    print(f"{'=' * 62}")
+    print(f"  symbols            {panel.n_symbols:>12,}")
+    print(f"  bars               {panel.n_bars:>12,}")
+    print(f"  permutations       {outcome.n:>12,}")
+    print(f"  {'-' * 42}")
+    print(f"  observed           {outcome.observed:>12.4f}")
+    if outcome.n:
+        print(f"  null median        {float(np.median(samples)):>12.4f}")
+        print(f"  null mean          {float(samples.mean()):>12.4f}")
+        print(f"  null 95th pct      {float(np.percentile(samples, 95)):>12.4f}")
+        print(f"  null max           {float(samples.max()):>12.4f}")
+    print(f"  {'-' * 42}")
+    print(f"  percentile         {outcome.percentile:>11.1f}%")
+    print(f"  beat or matched    {outcome.n_better:>12,}")
+    print(f"  p-value            {outcome.p_value:>12.4f}")
+    print(f"{'=' * 62}")
+
+    passed = outcome.significant_at(args.alpha)
+    print(f"\n  [{'PASS' if passed else 'FAIL'}] p <= {args.alpha}")
+    if not passed:
+        print(
+            "\n  The real result sits inside the noise distribution. Either there is"
+            "\n  no edge, or the subsample is too small to show one — rerun with more"
+            "\n  symbols before concluding anything.\n"
+        )
+    elif outcome.n < 1000:
+        print(
+            f"\n  {outcome.n} permutations bounds the smallest reportable p-value at"
+            f"\n  {1 / (1 + outcome.n):.4f}. Run 1,000+ before quoting a smaller one.\n"
+        )
+    return 0 if passed else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
