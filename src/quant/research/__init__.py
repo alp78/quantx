@@ -14,6 +14,8 @@ from quant.research.metrics import (
     win_loss_ratio,
     win_rate,
 )
+from quant.research.panel import Panel
+from quant.research.portfolio import PortfolioResult, PortfolioTrade, run_portfolio
 from quant.research.selection import (
     ParamScore,
     deflated_sharpe,
@@ -31,8 +33,11 @@ __all__ = [
     "BacktestResult",
     "DualCurrencyEquity",
     "Fold",
+    "Panel",
     "ParamScore",
     "PerformanceSummary",
+    "PortfolioResult",
+    "PortfolioTrade",
     "Trade",
     "WalkForwardResult",
     "cagr",
@@ -47,6 +52,7 @@ __all__ = [
     "ou_process",
     "random_walk_bars",
     "run_backtest",
+    "run_portfolio",
     "select_best",
     "select_plateau",
     "sharpe",

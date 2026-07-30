@@ -1,0 +1,412 @@
+"""Portfolio backtest engine.
+
+The single-asset engine takes a precomputed weight series. Bensdorp's systems
+cannot be expressed that way: each position carries its own **stateful stops** —
+an initial stop some multiple of ATR below the fill, plus a percentage trailing
+stop that ratchets up with the position's high-water mark. Whether a position
+exits on a given bar depends on that position's own history, not on anything
+computable from the panel in advance.
+
+So this is a genuine event loop.
+
+**Ordering within a bar**, which is where look-ahead creeps into portfolio
+backtests:
+
+1. **Exits first**, checked against bar *i*'s low. A gap through the stop fills
+   at the open, not at the stop price — assuming otherwise is the single most
+   common way to flatter a trend system's drawdown.
+2. Trailing stops ratchet on bar *i*'s close.
+3. Entries are *decided* at bar *i*'s close and **filled at bar i+1's open**,
+   the same contract the single-asset engine enforces.
+
+A strategy therefore never sees a price it could not have seen, and never fills
+at one it could not have got.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+import numpy as np
+import pandas as pd
+
+from quant.research.panel import Panel
+from quant.risk.sizing import position_size
+from quant.types import Symbol
+
+__all__ = ["PortfolioResult", "PortfolioStrategy", "Position", "run_portfolio"]
+
+
+class PortfolioStrategy(Protocol):
+    """A cross-sectional system.
+
+    ``prepare`` precomputes indicators once over the whole panel — that is safe
+    because every indicator here is backward-looking, and the engine controls
+    which bar each is *read* on.
+    """
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def max_positions(self) -> int: ...
+
+    @property
+    def risk_fraction(self) -> float: ...
+
+    @property
+    def max_position_fraction(self) -> float: ...
+
+    @property
+    def trailing_stop_pct(self) -> float: ...
+
+    def prepare(self, panel: Panel, benchmark: pd.Series | None) -> None:
+        """Precompute indicators for this panel."""
+        ...
+
+    def ranked_candidates(self, i: int) -> list[Symbol]:
+        """Symbols passing filter and setup at the close of bar ``i``, best first."""
+        ...
+
+    def initial_stop(self, symbol: Symbol, i: int, fill_price: float) -> float:
+        """Stop price for a position entered at ``fill_price``."""
+        ...
+
+
+@dataclass(slots=True)
+class Position:
+    symbol: Symbol
+    units: float
+    entry_price: float
+    entry_time: pd.Timestamp
+    stop: float
+    high_water: float
+    costs: float = 0.0
+
+    def update_trailing(self, close: float, trailing_pct: float) -> None:
+        """Ratchet the stop upward. It never moves down."""
+        self.high_water = max(self.high_water, close)
+        if trailing_pct > 0:
+            trailed = self.high_water * (1.0 - trailing_pct)
+            self.stop = max(self.stop, trailed)
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioTrade:
+    symbol: Symbol
+    entry_time: pd.Timestamp
+    exit_time: pd.Timestamp
+    entry_price: float
+    exit_price: float
+    units: float
+    costs: float
+    pnl: float
+    exit_reason: str
+
+    @property
+    def is_win(self) -> bool:
+        return self.pnl > 0
+
+    @property
+    def bars_held(self) -> pd.Timedelta:
+        return self.exit_time - self.entry_time
+
+
+@dataclass(slots=True)
+class PortfolioResult:
+    equity: pd.Series
+    exposure: pd.Series
+    trades: list[PortfolioTrade] = field(default_factory=list)
+    total_costs: float = 0.0
+    initial_equity: float = 0.0
+
+    @property
+    def returns(self) -> pd.Series:
+        return self.equity.pct_change().fillna(0.0)
+
+    @property
+    def final_equity(self) -> float:
+        return float(self.equity.iloc[-1])
+
+    @property
+    def total_return(self) -> float:
+        if self.initial_equity <= 0:
+            return 0.0
+        return self.final_equity / self.initial_equity - 1.0
+
+    @property
+    def n_trades(self) -> int:
+        return len(self.trades)
+
+    @property
+    def avg_bars_held(self) -> float:
+        if not self.trades:
+            return 0.0
+        return float(np.mean([t.bars_held.days for t in self.trades]))
+
+    def __str__(self) -> str:
+        return (
+            f"{self.total_return:+.2%} over {len(self.equity)} bars, "
+            f"{self.n_trades} trades, avg hold {self.avg_bars_held:.0f} days"
+        )
+
+
+@dataclass(slots=True)
+class _Market:
+    """Panel fields as numpy arrays, with a symbol -> column map.
+
+    The event loop touches individual scalars many millions of times over a
+    real universe, where pandas indexing dominates the runtime.
+    """
+
+    open: np.ndarray
+    high: np.ndarray
+    low: np.ndarray
+    close: np.ndarray
+    column: dict[Symbol, int]
+
+    @classmethod
+    def of(cls, panel: Panel) -> _Market:
+        return cls(
+            open=panel.open.to_numpy(dtype=np.float64),
+            high=panel.high.to_numpy(dtype=np.float64),
+            low=panel.low.to_numpy(dtype=np.float64),
+            close=panel.close.to_numpy(dtype=np.float64),
+            column={Symbol(s): k for k, s in enumerate(panel.close.columns)},
+        )
+
+    def last_price(self, i: int, symbol: Symbol) -> float:
+        """Most recent finite close at or before bar ``i``.
+
+        A delisted symbol is NaN from its final bar onward, but an open position
+        still has to be marked until it is liquidated.
+        """
+        col = self.column[symbol]
+        value = self.close[i, col]
+        if np.isfinite(value):
+            return float(value)
+        history = self.close[: i + 1, col]
+        finite = np.flatnonzero(np.isfinite(history))
+        return float(history[finite[-1]]) if finite.size else 0.0
+
+
+def _costs_for(
+    units: float,
+    price: float,
+    *,
+    commission_rate: float,
+    commission_per_share: float,
+    min_commission: float,
+) -> float:
+    if commission_rate > 0:
+        return abs(units) * price * commission_rate
+    return max(min_commission, abs(units) * commission_per_share)
+
+
+def run_portfolio(
+    panel: Panel,
+    strategy: PortfolioStrategy,
+    *,
+    benchmark: pd.Series | None = None,
+    initial_equity: float = 100_000.0,
+    commission_rate: float = 0.0,
+    commission_per_share: float = 0.005,
+    min_commission: float = 1.0,
+    slippage_rate: float = 0.0005,
+    warmup: int = 200,
+) -> PortfolioResult:
+    """Run a cross-sectional system over a panel.
+
+    Commission defaults follow Bensdorp's stated assumption: $0.005 per share
+    with a $1.00 minimum, which is Interactive Brokers' tiered structure. Set
+    ``commission_rate`` instead for a percentage venue such as a crypto exchange.
+    """
+    if panel.n_bars <= warmup:
+        raise ValueError(f"panel has {panel.n_bars} bars, needs more than warmup={warmup}")
+    if initial_equity <= 0:
+        raise ValueError(f"initial_equity must be positive, got {initial_equity}")
+
+    strategy.prepare(panel, benchmark)
+    market = _Market.of(panel)
+    index = panel.index
+
+    fees = {
+        "commission_rate": commission_rate,
+        "commission_per_share": commission_per_share,
+        "min_commission": min_commission,
+    }
+
+    cash = initial_equity
+    positions: dict[Symbol, Position] = {}
+    trades: list[PortfolioTrade] = []
+    total_costs = 0.0
+    pending: list[Symbol] = []
+
+    equity_curve = np.empty(panel.n_bars, dtype=np.float64)
+    exposure_curve = np.zeros(panel.n_bars, dtype=np.float64)
+
+    def holdings_value(i: int) -> float:
+        return sum(p.units * market.last_price(i, p.symbol) for p in positions.values())
+
+    for i in range(panel.n_bars):
+        time = index[i]
+
+        # -- 1. fill yesterday's decisions at today's open -----------------
+        for symbol in pending:
+            if symbol in positions or len(positions) >= strategy.max_positions:
+                continue
+            opened = _try_enter(
+                symbol,
+                i,
+                time,
+                market,
+                strategy,
+                equity=cash + holdings_value(i),
+                cash=cash,
+                slippage_rate=slippage_rate,
+                fees=fees,
+            )
+            if opened is not None:
+                position, spend, cost = opened
+                cash -= spend
+                total_costs += cost
+                positions[symbol] = position
+        pending = []
+
+        # -- 2. exits, checked against today's low -------------------------
+        for symbol in list(positions):
+            closed = _try_exit(
+                positions[symbol],
+                i,
+                time,
+                market,
+                strategy,
+                slippage_rate=slippage_rate,
+                fees=fees,
+            )
+            if closed is not None:
+                trade, proceeds, cost = closed
+                cash += proceeds
+                total_costs += cost
+                trades.append(trade)
+                del positions[symbol]
+
+        # -- 3. mark to market ---------------------------------------------
+        held = holdings_value(i)
+        equity = cash + held
+        equity_curve[i] = equity
+        exposure_curve[i] = held / equity if equity > 0 else 0.0
+
+        # -- 4. decide tomorrow's entries at today's close -----------------
+        free_slots = strategy.max_positions - len(positions)
+        if free_slots > 0 and i >= warmup and i + 1 < panel.n_bars:
+            pending = [s for s in strategy.ranked_candidates(i) if s not in positions][:free_slots]
+
+    return PortfolioResult(
+        equity=pd.Series(equity_curve, index=index, name="equity"),
+        exposure=pd.Series(exposure_curve, index=index, name="exposure"),
+        trades=trades,
+        total_costs=total_costs,
+        initial_equity=initial_equity,
+    )
+
+
+def _try_enter(
+    symbol: Symbol,
+    i: int,
+    time: pd.Timestamp,
+    market: _Market,
+    strategy: PortfolioStrategy,
+    *,
+    equity: float,
+    cash: float,
+    slippage_rate: float,
+    fees: dict[str, float],
+) -> tuple[Position, float, float] | None:
+    """Open a position at bar ``i``'s open. Returns (position, cash spent, costs)."""
+    price = market.open[i, market.column[symbol]]
+    if not np.isfinite(price) or price <= 0:
+        return None
+
+    stop = strategy.initial_stop(symbol, i, float(price))
+    if not np.isfinite(stop) or stop >= price:
+        return None
+
+    units = float(
+        np.floor(
+            position_size(
+                equity=equity,
+                entry_price=float(price),
+                stop_price=float(stop),
+                risk_fraction=strategy.risk_fraction,
+                max_position_fraction=strategy.max_position_fraction,
+            )
+        )
+    )
+    if units < 1:
+        return None
+
+    fill = float(price) * (1.0 + slippage_rate)
+    commission = _costs_for(units, fill, **fees)
+    cost = commission + units * float(price) * slippage_rate
+    spend = units * fill + commission
+    if cash < spend:
+        return None
+
+    position = Position(
+        symbol=symbol,
+        units=units,
+        entry_price=float(price),
+        entry_time=time,
+        stop=float(stop),
+        high_water=float(price),
+        costs=cost,
+    )
+    return position, spend, cost
+
+
+def _try_exit(
+    position: Position,
+    i: int,
+    time: pd.Timestamp,
+    market: _Market,
+    strategy: PortfolioStrategy,
+    *,
+    slippage_rate: float,
+    fees: dict[str, float],
+) -> tuple[PortfolioTrade, float, float] | None:
+    """Close a position if delisted or stopped. Returns (trade, proceeds, costs)."""
+    col = market.column[position.symbol]
+    close = market.close[i, col]
+
+    if not np.isfinite(close):
+        exit_price = market.last_price(i, position.symbol)
+        reason = "delisted"
+    else:
+        low = market.low[i, col]
+        if not (np.isfinite(low) and low <= position.stop):
+            position.update_trailing(float(close), strategy.trailing_stop_pct)
+            return None
+        # A gap through the stop fills at the open, not at the stop price.
+        open_ = market.open[i, col]
+        exit_price = min(float(open_), position.stop) if np.isfinite(open_) else position.stop
+        reason = "stop"
+
+    commission = _costs_for(position.units, exit_price, **fees)
+    cost = commission + position.units * exit_price * slippage_rate
+    proceeds = position.units * exit_price * (1.0 - slippage_rate) - commission
+
+    gross = (exit_price - position.entry_price) * position.units
+    trade = PortfolioTrade(
+        symbol=position.symbol,
+        entry_time=position.entry_time,
+        exit_time=time,
+        entry_price=position.entry_price,
+        exit_price=exit_price,
+        units=position.units,
+        costs=position.costs + cost,
+        pnl=gross - position.costs - cost,
+        exit_reason=reason,
+    )
+    return trade, proceeds, cost

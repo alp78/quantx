@@ -6,6 +6,7 @@ pyright. That is what lets identical code run in backtest and live, which is the
 only basis for trusting that what you tested is what you are running.
 """
 
+from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.strategies.signals import (
     always_long,
     perfect_foresight,
@@ -13,4 +14,11 @@ from quant.strategies.signals import (
     zscore_reversion,
 )
 
-__all__ = ["always_long", "perfect_foresight", "sma_crossover", "zscore_reversion"]
+__all__ = [
+    "LongTrendHighMomentum",
+    "LongTrendLowVolatility",
+    "always_long",
+    "perfect_foresight",
+    "sma_crossover",
+    "zscore_reversion",
+]
