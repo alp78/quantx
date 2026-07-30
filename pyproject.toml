@@ -76,7 +76,7 @@ strict = [
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q --strict-markers --strict-config"
+addopts = "-q --strict-markers --strict-config -p no:logging"
 filterwarnings = [
     "error::DeprecationWarning:quant.*",
 ]
