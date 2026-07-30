@@ -11,6 +11,8 @@
   · {{ run.created_at | when }}
 </p>
 
+{% include "_chart.html" %}
+
 <h2>parameters</h2>
 <table>
   {% for key, value in run.params.items() | sort %}

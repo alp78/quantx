@@ -16,6 +16,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
@@ -287,6 +289,64 @@ def test_a_run_page_shows_its_metrics(journal_path: Path, runs_root: Path):
         response = http.get(f"/run/{saved.run_id}")
     assert response.status_code == 200
     assert "0.63" in response.text
+
+
+def test_a_run_with_a_curve_renders_a_chart(journal_path: Path, runs_root: Path):
+    saved = RunStore(runs_root).save(
+        "backtest", "System 4", {"system": "4"}, {"mar": 0.63}, equity=_a_curve()
+    )
+    with client(journal_path, runs_root) as http:
+        response = http.get(f"/run/{saved.run_id}")
+    assert "<polyline" in response.text
+
+
+def test_a_run_without_a_curve_says_so(journal_path: Path, runs_root: Path):
+    saved = RunStore(runs_root).save("permutation", "System 4", {"system": "4"}, {"p_value": 0.005})
+    with client(journal_path, runs_root) as http:
+        response = http.get(f"/run/{saved.run_id}")
+    assert response.status_code == 200
+    assert "<polyline" not in response.text
+
+
+# -- compare -----------------------------------------------------------------
+
+
+def test_compare_plots_both_and_diffs_the_metrics(journal_path: Path, runs_root: Path):
+    store = RunStore(runs_root)
+    one = store.save("backtest", "System 1", {"system": "1"}, {"mar": 0.26}, equity=_a_curve())
+    four = store.save(
+        "backtest", "System 4", {"system": "4"}, {"mar": 0.63}, equity=_a_curve(1.002)
+    )
+
+    with client(journal_path, runs_root) as http:
+        response = http.get(f"/compare?a={one.run_id}&b={four.run_id}")
+
+    assert response.status_code == 200
+    assert response.text.count("<polyline") == 2
+    assert "+0.37" in response.text
+
+
+def test_compare_with_an_unknown_run_is_404(journal_path: Path, runs_root: Path):
+    saved = RunStore(runs_root).save("backtest", "System 4", {"system": "4"}, {})
+    with client(journal_path, runs_root) as http:
+        assert http.get(f"/compare?a={saved.run_id}&b=backtest-nope").status_code == 404
+
+
+def test_compare_still_renders_when_neither_run_stored_a_curve(journal_path: Path, runs_root: Path):
+    store = RunStore(runs_root)
+    one = store.save("permutation", "System 1", {"system": "1"}, {"p_value": 0.005})
+    four = store.save("permutation", "System 4", {"system": "4"}, {"p_value": 0.005})
+
+    with client(journal_path, runs_root) as http:
+        response = http.get(f"/compare?a={one.run_id}&b={four.run_id}")
+
+    assert response.status_code == 200
+    assert "p_value" in response.text
+
+
+def _a_curve(growth: float = 1.001) -> pd.Series:
+    index = pd.date_range("2020-01-01", periods=60, freq="D", tz="UTC")
+    return pd.Series(100.0 * np.cumprod(np.full(60, growth)), index=index)
 
 
 # -- queries -----------------------------------------------------------------

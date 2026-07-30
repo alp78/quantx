@@ -9,20 +9,43 @@
   could.
 </p>
 {% if runs %}
-<table>
-  <tr><th>run</th><th>kind</th><th>label</th><th>commit</th><th>when</th></tr>
-  {% for r in runs %}
-  <tr>
-    <td><a href="/run/{{ r.run_id }}"><code>{{ r.run_id }}</code></a></td>
-    <td>{{ r.kind }}</td>
-    <td>{{ r.label }}</td>
-    <td class="{{ 'dim' if r.provenance.reproducible else 'warn' }}">
-      {{ r.provenance }}{{ '' if r.provenance.reproducible else ' — not reproducible' }}
-    </td>
-    <td class="dim">{{ r.created_at | when }}</td>
-  </tr>
-  {% endfor %}
-</table>
+<form action="/compare" method="get">
+  <table>
+    <tr>
+      <th></th><th>run</th><th>kind</th><th>label</th><th>commit</th><th>when</th>
+    </tr>
+    {% for r in runs %}
+    <tr>
+      <td><input type="checkbox" name="pick" value="{{ r.run_id }}"></td>
+      <td><a href="/run/{{ r.run_id }}"><code>{{ r.run_id }}</code></a></td>
+      <td>{{ r.kind }}</td>
+      <td>{{ r.label }}</td>
+      <td class="{{ 'dim' if r.provenance.reproducible else 'warn' }}">
+        {{ r.provenance }}{{ '' if r.provenance.reproducible else ' — not reproducible' }}
+      </td>
+      <td class="dim">{{ r.created_at | when }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p style="margin-top:1rem">
+    <button type="submit">compare the two ticked</button>
+    <span class="dim">tick exactly two</span>
+  </p>
+  <script>
+    // Two checkboxes to a=/b=, because the compare route takes a named pair
+    // rather than a list -- comparing three curves is a different page, not a
+    // longer query string.
+    document.querySelector('form').addEventListener('submit', function (event) {
+      var picked = [].slice.call(this.querySelectorAll('input[name=pick]:checked'));
+      if (picked.length !== 2) {
+        event.preventDefault();
+        alert('Tick exactly two runs to compare.');
+        return;
+      }
+      picked.forEach(function (box, i) { box.name = i === 0 ? 'a' : 'b'; });
+    });
+  </script>
+</form>
 {% else %}
 <p class="empty">
   Nothing recorded yet. Research scripts store results when passed

@@ -1,0 +1,13 @@
+{% if plot and not plot.empty %}
+<div class="chart">
+  {{ plot.svg | safe }}
+  <div class="legend">
+    {% for label, colour in plot.legend %}
+    <span><i style="background: {{ colour }}"></i>{{ label }}</span>
+    {% endfor %}
+    <span class="dim">log scale, normalised to 100 at the start</span>
+  </div>
+</div>
+{% elif plot is not none %}
+<p class="empty">No equity curve stored for this run.</p>
+{% endif %}

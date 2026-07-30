@@ -37,6 +37,7 @@ from fastapi.templating import Jinja2Templates
 from quant.config import settings
 from quant.research.runs import RunStore
 from quant.risk.kill_switch import KillSwitch
+from quant.web.chart import line_chart, metric_diff
 from quant.web.queries import JournalView
 
 __all__ = ["create_app"]
@@ -107,7 +108,36 @@ def create_app(
             record = runs.load(run_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return page(request, "run.html", run=record, history=runs.history(run_id))
+        curve = runs.equity(run_id)
+        return page(
+            request,
+            "run.html",
+            run=record,
+            history=runs.history(run_id),
+            plot=line_chart({record.label: curve}) if curve is not None else None,
+        )
+
+    @app.get("/compare", response_class=HTMLResponse)
+    def compare(request: Request, a: str, b: str) -> HTMLResponse:
+        """Two runs on one axis, plus the metric-by-metric difference."""
+        try:
+            left, right = runs.load(a), runs.load(b)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        curves = {
+            record.label: curve
+            for record, curve in ((left, runs.equity(a)), (right, runs.equity(b)))
+            if curve is not None
+        }
+        return page(
+            request,
+            "compare.html",
+            left=left,
+            right=right,
+            plot=line_chart(curves) if curves else None,
+            rows=metric_diff(left.metrics, right.metrics),
+        )
 
     @app.get("/health")
     def health() -> JSONResponse:

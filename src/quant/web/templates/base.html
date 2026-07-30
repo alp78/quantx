@@ -40,6 +40,17 @@
     .empty { color: var(--dim); padding: 1rem 0; }
     a { color: #7aa2d6; }
     code { color: var(--dim); }
+    .chart { background: var(--panel); border: 1px solid var(--line);
+             border-radius: 4px; padding: .5rem; margin-bottom: 1rem; }
+    .legend { display: flex; gap: 1.25rem; flex-wrap: wrap; padding: .25rem .5rem 0;
+              font-size: .8rem; color: var(--dim); }
+    .legend i { display: inline-block; width: .7rem; height: .7rem;
+                border-radius: 2px; margin-right: .4rem; }
+    .up { color: var(--ok); } .down { color: var(--bad); }
+    button { font: inherit; background: var(--panel); color: var(--text);
+             border: 1px solid var(--line); border-radius: 4px;
+             padding: .35rem .9rem; cursor: pointer; }
+    button:hover { border-color: var(--dim); }
   </style>
 </head>
 <body>
