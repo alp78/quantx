@@ -3,6 +3,7 @@
 
 ruff               # lint + format
 pyright            # type checking; strict on strategies/ and risk/
+pandas-stubs       # without these, every frame access is Unknown under strict
 pytest
 pytest-cov
 hypothesis         # property-based tests — strategies/ are pure functions, ideal fit

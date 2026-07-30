@@ -238,31 +238,39 @@ def _check_ohlc(df: pd.DataFrame, idx: pd.DatetimeIndex) -> list[QualityIssue]:
 def _check_grid(
     idx: pd.DatetimeIndex, timeframe: Timeframe, *, expect_continuous: bool
 ) -> list[QualityIssue]:
-    issues: list[QualityIssue] = []
-    step = timeframe.delta
-    deltas: pd.Series = idx.to_series().diff().dropna()
+    """Check bars land on the timeframe grid, and look for missing ones.
 
-    misaligned = deltas.loc[(deltas % step) != timedelta(0)]
-    if len(misaligned):
+    Works in explicit int64 nanoseconds rather than Timedelta arithmetic: the
+    result is independent of the index resolution, and avoids Series/timedelta
+    operations that pandas' stubs do not model.
+    """
+    issues: list[QualityIssue] = []
+    step_ns = timeframe.milliseconds * 1_000_000
+    stamps = idx.to_numpy(dtype="datetime64[ns]")
+    deltas = np.diff(stamps).astype("timedelta64[ns]").astype(np.int64)
+    later = idx[1:]  # deltas[i] is the step arriving at later[i]
+
+    misaligned = deltas % step_ns != 0
+    if bool(misaligned.any()):
         issues.append(
             _error(
                 "grid_alignment",
-                f"{len(misaligned)} bars not on the {timeframe.value} grid",
-                count=len(misaligned),
-                sample=_sample(misaligned.index),
+                f"{int(misaligned.sum())} bars not on the {timeframe.value} grid",
+                count=int(misaligned.sum()),
+                sample=_sample(later[misaligned]),
             )
         )
 
     if expect_continuous:
-        gaps = deltas.loc[deltas > step]
-        if len(gaps):
-            total_missing = int(((gaps - step) / step).sum())
+        gapped = deltas > step_ns
+        if bool(gapped.any()):
+            total_missing = int(((deltas[gapped] - step_ns) // step_ns).sum())
             issues.append(
                 _warn(
                     "gaps",
-                    f"{len(gaps)} gap(s), ~{total_missing} missing bars",
+                    f"{int(gapped.sum())} gap(s), ~{total_missing} missing bars",
                     count=total_missing,
-                    sample=_sample(gaps.index),
+                    sample=_sample(later[gapped]),
                 )
             )
 

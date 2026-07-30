@@ -10,8 +10,12 @@ iniconfig==2.3.0
     # via pytest
 nodeenv==1.10.0
     # via pyright
+numpy==2.5.1
+    # via pandas-stubs
 packaging==26.2
     # via pytest
+pandas-stubs==3.0.3.260530
+    # via -r requirements-dev.in
 pluggy==1.6.0
     # via
     #   pytest

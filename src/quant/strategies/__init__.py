@@ -1,7 +1,16 @@
 """Trading strategies.
 
 Standing rule 1: everything here is a **pure function** — ``(bars, params) ->
-signals`` — with no I/O and full type annotations, checked strictly by pyright.
-That is what lets identical code run in backtest and live, which is the only
-basis for trusting that what you tested is what you are running.
+target weight`` — with no I/O and full type annotations, checked strictly by
+pyright. That is what lets identical code run in backtest and live, which is the
+only basis for trusting that what you tested is what you are running.
 """
+
+from quant.strategies.signals import (
+    always_long,
+    perfect_foresight,
+    sma_crossover,
+    zscore_reversion,
+)
+
+__all__ = ["always_long", "perfect_foresight", "sma_crossover", "zscore_reversion"]

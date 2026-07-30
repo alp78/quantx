@@ -45,6 +45,10 @@ select = [
 ]
 ignore = [
     "PLR0913",   # many arguments — normal for strategy params
+    # Nearly every hit is a minimum-length guard (`if len(x) < 2`), where the
+    # literal is clearer than a named constant. Real magic numbers in this
+    # codebase are already module-level constants.
+    "PLR2004",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -59,7 +63,7 @@ pythonVersion = "3.13"
 venvPath = "."
 venv = ".quant"
 typeCheckingMode = "standard"
-reportMissingTypeStubs = false
+reportMissingTypeStubs = "none"
 
 # Standing rule 1: strategies/ and risk/ are pure, fully typed, strictly checked.
 strict = [
