@@ -30,10 +30,17 @@ EODHD's ``AAPL.US`` convention because that is what the bars are keyed by;
 Alpaca wants ``AAPL``. Doing this conversion anywhere other than here would mean
 two conventions leaking into the journal, and a journal whose symbols do not
 match the venue's is a reconciliation that can never succeed.
+
+The share-class separator differs too — EODHD writes ``BRK-B.US`` and Alpaca
+``BRK.B`` — which the first live probe caught as ``asset not found for BRK-B``.
+That is the dangerous shape of bug: it looks exactly like a delisting, so it
+would have been read as the universe going stale rather than as a translation
+error, and the affected names would have quietly stopped being tradeable.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -55,9 +62,30 @@ __all__ = [
     "MAX_FRACTIONAL_DECIMALS",
     "MIN_NOTIONAL",
     "AlpacaBroker",
+    "AssetInfo",
     "from_venue_symbol",
     "to_venue_symbol",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class AssetInfo:
+    """What the venue will let us do with a symbol.
+
+    ``exists`` is separate from ``tradable`` because they fail differently: a
+    symbol the venue never listed is a universe problem, and one it lists but
+    has halted is a market event.
+    """
+
+    symbol: Symbol
+    exists: bool
+    tradable: bool
+    fractionable: bool
+
+    @property
+    def can_open(self) -> bool:
+        return self.exists and self.tradable
+
 
 #: Alpaca accepts fractional quantities to this precision.
 MAX_FRACTIONAL_DECIMALS = 9
@@ -70,18 +98,31 @@ _US_SUFFIX = ".US"
 
 
 def to_venue_symbol(symbol: Symbol) -> str:
-    """``AAPL.US`` -> ``AAPL``."""
+    """``AAPL.US`` -> ``AAPL``, and ``BRK-B.US`` -> ``BRK.B``.
+
+    **The hyphen matters.** EODHD separates a share class with ``-`` and Alpaca
+    with ``.``, so ``BRK-B`` is not a ticker Alpaca has ever heard of — it
+    answers ``asset not found``, which reads like a delisting rather than a
+    translation bug. Verified against the live venue: ``BRK.B``, ``BF.B``,
+    ``AKO.A`` and ``AAC.U`` all resolve, and every hyphenated form does not.
+    """
     text = str(symbol)
-    return text[: -len(_US_SUFFIX)] if text.endswith(_US_SUFFIX) else text
+    if text.endswith(_US_SUFFIX):
+        text = text[: -len(_US_SUFFIX)]
+    return text.replace("-", ".")
 
 
 def from_venue_symbol(ticker: str) -> Symbol:
-    """``AAPL`` -> ``AAPL.US``.
+    """``AAPL`` -> ``AAPL.US``, and ``BRK.B`` -> ``BRK-B.US``.
 
     Every symbol this adapter returns goes into the journal and is compared
-    against strategy output, so the round trip has to be exact.
+    against strategy output, so the round trip has to be exact. A position in
+    ``BRK.B`` recorded under a name the strategy never emits is drift that
+    reconciliation reports forever and no cycle can clear.
     """
-    return Symbol(ticker if ticker.endswith(_US_SUFFIX) else f"{ticker}{_US_SUFFIX}")
+    if ticker.endswith(_US_SUFFIX):
+        ticker = ticker[: -len(_US_SUFFIX)]
+    return Symbol(f"{ticker.replace('.', '-')}{_US_SUFFIX}")
 
 
 class _TradingClient(Protocol):
@@ -135,6 +176,7 @@ class AlpacaBroker:
         # `dict | model` handling in every accessor below.
         self._client: _TradingClient = client
         self._paper = paper
+        self._assets: dict[str, AssetInfo] = {}
         # Never store the secret on the instance. It is needed once, by the SDK.
         logger.info("alpaca broker ready ({})", "paper" if paper else "LIVE")
 
@@ -164,15 +206,58 @@ class AlpacaBroker:
     def get_cash(self) -> Decimal:
         return _decimal(self._client.get_account().cash)
 
+    def asset(self, symbol: Symbol) -> AssetInfo:
+        """What the venue will let us do with this symbol.
+
+        **Absence is an answer, not an error.** Alpaca raises 404 for a ticker
+        it does not list, and our universe is full of them: warrants, SPAC
+        units and delisted names that EODHD still carries. Letting that
+        propagate would abort a whole cycle over one unlistable candidate, so a
+        404 becomes ``exists=False`` and the planner skips it.
+
+        Anything other than a 404 still propagates. A timeout here means the
+        venue's answer is unknown, and treating unknown as "cannot trade"
+        would silently shrink the book during an outage.
+
+        Results are cached for the life of the process. Asset attributes change
+        on the order of corporate actions, the process is one-shot, and a cycle
+        ranking a few hundred candidates would otherwise make a few hundred
+        round trips.
+        """
+        ticker = to_venue_symbol(symbol)
+        cached = self._assets.get(ticker)
+        if cached is not None:
+            return cached
+
+        try:
+            raw = self._client.get_asset(ticker)
+        except Exception as exc:
+            if not _is_not_found(exc):
+                raise
+            logger.debug("{} ({}) is not listed at the venue", symbol, ticker)
+            info = AssetInfo(symbol=symbol, exists=False, tradable=False, fractionable=False)
+        else:
+            info = AssetInfo(
+                symbol=symbol,
+                exists=True,
+                tradable=bool(getattr(raw, "tradable", False)),
+                fractionable=bool(getattr(raw, "fractionable", False)),
+            )
+        self._assets[ticker] = info
+        return info
+
     def is_fractionable(self, symbol: Symbol) -> bool:
         """Whether the venue will trade a fraction of this asset.
 
         Checked before sizing rather than discovered on a rejection: an order
         for 0.4 shares of a non-fractionable asset is refused, and a refusal on
         a gap-up day is a missed entry the system will not retry.
+
+        Not fractionable is not a footnote at this account size. ``AGM.A`` and
+        ``AKO.A`` are both tradable and both whole-share only, and one share of
+        either is a large part of a $200 book.
         """
-        asset = self._client.get_asset(to_venue_symbol(symbol))
-        return bool(getattr(asset, "fractionable", False))
+        return self.asset(symbol).fractionable
 
     # -- orders -----------------------------------------------------------
 

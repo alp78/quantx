@@ -1,9 +1,15 @@
 """Alpaca adapter, against a fake venue.
 
-There is no account yet, so nothing here touches the network. That is a real
-limitation and it is stated in the runbook: these tests prove the adapter obeys
-the ``Broker`` contract and the venue's documented constraints, not that Alpaca
-behaves as documented.
+Nothing here touches the network — the fake is what makes these runnable in CI
+and offline. What the fake cannot do is tell us whether Alpaca behaves the way
+this adapter assumes, and the first live probe proved that gap is not
+theoretical: it found ``asset not found for BRK-B``, because Alpaca separates a
+share class with ``.`` and EODHD with ``-``. Twenty-two tests passed against
+the fake while the adapter could not have traded BRK.B, BF.B or AKO.A.
+
+So the expectations below are pinned to observed venue behaviour wherever one
+exists, and the runbook's rehearsal log is what records that the real thing was
+exercised.
 
 The properties worth testing are the ones that cost money when wrong:
 idempotency on ``client_order_id``, the symbol round trip, and the mapping from
@@ -71,6 +77,7 @@ class FakePosition:
 @dataclass
 class FakeAsset:
     fractionable: bool = True
+    tradable: bool = True
 
 
 @dataclass
@@ -84,6 +91,9 @@ class FakeClient:
     submitted: list[Any] = field(default_factory=list)
     raise_on_submit: Exception | None = None
     cancelled: list[str] = field(default_factory=list)
+    unlisted: set[str] = field(default_factory=set)
+    asset_lookups: list[str] = field(default_factory=list)
+    raise_on_get_asset: Exception | None = None
     _seq: int = 0
 
     def get_account(self) -> FakeAccount:
@@ -93,6 +103,11 @@ class FakeClient:
         return self.positions
 
     def get_asset(self, symbol_or_asset_id: str) -> FakeAsset:
+        self.asset_lookups.append(symbol_or_asset_id)
+        if symbol_or_asset_id in self.unlisted:
+            raise VenueError(f"asset not found for {symbol_or_asset_id}", 404)
+        if self.raise_on_get_asset is not None:
+            raise self.raise_on_get_asset
         return self.asset
 
     def get_order_by_client_id(self, client_id: str) -> FakeOrder:
@@ -165,11 +180,24 @@ def test_paper_is_the_default(broker: AlpacaBroker):
 
 def test_symbols_round_trip_across_the_boundary():
     """The journal compares these against strategy output, so it must be exact."""
-    for symbol in ("AAPL.US", "BRK-B.US", "SPY.US"):
+    for symbol in ("AAPL.US", "BRK-B.US", "SPY.US", "AKO-A.US", "AAC-U.US"):
         assert from_venue_symbol(to_venue_symbol(Symbol(symbol))) == Symbol(symbol)
 
     assert to_venue_symbol(Symbol("AAPL.US")) == "AAPL"
     assert from_venue_symbol("AAPL") == Symbol("AAPL.US")
+
+
+def test_a_share_class_uses_the_venues_separator():
+    """Caught by the first live probe as `asset not found for BRK-B`.
+
+    EODHD separates a share class with `-` and Alpaca with `.`. The failure
+    looks exactly like a delisting, so it would have been read as the universe
+    going stale rather than as a translation bug — and BRK.B, BF.B and AKO.A
+    would have silently stopped being tradeable.
+    """
+    assert to_venue_symbol(Symbol("BRK-B.US")) == "BRK.B"
+    assert to_venue_symbol(Symbol("BF-B.US")) == "BF.B"
+    assert from_venue_symbol("BRK.B") == Symbol("BRK-B.US")
 
 
 def test_positions_come_back_in_the_project_convention(client: FakeClient, broker: AlpacaBroker):
@@ -280,6 +308,48 @@ def test_a_limit_order_carries_its_price_to_the_venue(client: FakeClient, broker
 def test_fractionability_is_checked_not_assumed(client: FakeClient, broker: AlpacaBroker):
     client.asset = FakeAsset(fractionable=False)
     assert not broker.is_fractionable(Symbol("BRK-A.US"))
+
+
+def test_an_unlisted_symbol_is_an_answer_not_an_exception(client: FakeClient, broker: AlpacaBroker):
+    """Our universe is full of names Alpaca does not list.
+
+    Warrants, SPAC units and delisted tickers that EODHD still carries all
+    answer 404. Letting that propagate would abort an entire cycle over one
+    unlistable candidate.
+    """
+    client.unlisted = {"ACEL.WS"}
+    info = broker.asset(Symbol("ACEL-WS.US"))
+
+    assert not info.exists
+    assert not info.can_open
+    assert not broker.is_fractionable(Symbol("ACEL-WS.US"))
+
+
+def test_a_non_404_lookup_failure_still_propagates(client: FakeClient, broker: AlpacaBroker):
+    """Unknown must not collapse into "cannot trade".
+
+    A timeout means the venue did not answer. Treating that as "not listed"
+    would silently shrink the book during an outage, which is the same class of
+    error as mapping a 5xx onto a rejection.
+    """
+    client.raise_on_get_asset = VenueError("gateway timeout", 504)
+    with pytest.raises(VenueError):
+        broker.asset(Symbol("AAPL.US"))
+
+
+def test_a_listed_but_halted_asset_is_not_openable(client: FakeClient, broker: AlpacaBroker):
+    client.asset = FakeAsset(tradable=False, fractionable=True)
+    info = broker.asset(Symbol("LGF-A.US"))
+
+    assert info.exists
+    assert not info.can_open
+
+
+def test_asset_lookups_are_cached(client: FakeClient, broker: AlpacaBroker):
+    """A cycle ranking hundreds of candidates would otherwise make hundreds of calls."""
+    for _ in range(5):
+        broker.is_fractionable(Symbol("AAPL.US"))
+    assert client.asset_lookups == ["AAPL"]
 
 
 # -- errors: "no" versus "I don't know" -------------------------------------
