@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create environment
+        run: |
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python \
+            -r requirements.lock -r requirements-dev.lock -e .
+
+      - name: Lint
+        run: .venv/bin/ruff check src tests
+
+      - name: Format
+        run: .venv/bin/ruff format --check src tests
+
+      - name: Type check
+        run: .venv/bin/pyright
+
+      # Network-marked tests are excluded: CI must not depend on an exchange
+      # being reachable, and a red build should mean our code broke.
+      - name: Test
+        run: .venv/bin/pytest -q -m "not network"
