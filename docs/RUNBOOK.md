@@ -54,6 +54,14 @@ start it again at the next tick.
 .quant/bin/python scripts/status.py
 ```
 
+Or open the dashboard at <http://127.0.0.1:8000> — same journal, same facts,
+laid out for reading. It is **read-only and cannot place an order**, so nothing
+on it can make a situation worse; if the two ever disagree, `status.py` and the
+journal are the truth and the dashboard has a bug.
+
+`GET /health` is the same information as JSON, answering 503 when anything
+needs attention.
+
 Read it in this order:
 
 | Line | Means |

@@ -42,6 +42,13 @@ python-dotenv
 httpx
 loguru
 
+# --- dashboard -------------------------------------------------------------
+# Read-only: see src/quant/web/queries.py for why it can never write. Bound to
+# 127.0.0.1 by the systemd unit, so there is no auth layer and no TLS here.
+fastapi
+uvicorn            # ASGI server
+jinja2             # server-rendered pages; no SPA build toolchain
+
 # --- research / viz --------------------------------------------------------
 matplotlib
 jupyterlab

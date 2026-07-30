@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% set page = "cycles" %}
+{% block title %}quant — cycles{% endblock %}
+{% block body %}
+<h1>cycles</h1>
+{% if cycles %}
+<table>
+  <tr>
+    <th>cycle</th><th>started</th><th>ended</th><th>outcome</th>
+    <th class="num">orders</th><th class="num">filled</th><th class="num">unresolved</th>
+  </tr>
+  {% for c in cycles %}
+  <tr>
+    <td><a href="/cycle/{{ c.cycle_id }}">{{ c.cycle_id }}</a></td>
+    <td class="dim">{{ c.started_at | when }}</td>
+    <td class="dim">{{ c.ended_at | when }}</td>
+    <td class="{{ 'ok' if c.ok else 'bad' }}">{{ c.outcome }}{{ ' (unfinished)' if not c.finished }}</td>
+    <td class="num">{{ c.n_orders }}</td>
+    <td class="num">{{ c.n_filled }}</td>
+    <td class="num {{ 'bad' if c.n_unresolved else 'dim' }}">{{ c.n_unresolved }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}<p class="empty">No cycle has run yet.</p>{% endif %}
+{% endblock %}

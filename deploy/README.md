@@ -41,6 +41,32 @@ systemctl --user stop quant.timer
 Stop the **timer**. Stopping only the service lets the timer restart it at the
 next tick.
 
+## The dashboard
+
+```bash
+cp deploy/quant-web.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now quant-web.service
+```
+
+Then <http://127.0.0.1:8000>.
+
+It is a separate unit from `quant.service` on purpose. The dashboard is a
+long-running reader; the cycle is a one-shot writer. Stopping, restarting or
+crashing the dashboard has no effect on trading, and it has no `ReadWritePaths`
+at all — it opens the journal `mode=ro`, and the sandbox enforces the same
+thing independently of the code.
+
+`IPAddressDeny=any` with `IPAddressAllow=localhost` means the unit cannot reach
+the network even if something in it tried. **Do not** change `--host` to expose
+it: the page has no authentication because it does not need any while it is
+unreachable, and it shows your positions and equity. For access from a phone,
+use Tailscale — a private network — rather than a login form, which would only
+add a credential to steal.
+
+`GET /health` returns JSON and answers 503 when anything needs attention, so an
+uptime monitor can watch the status code without parsing the body.
+
 ## Notes on the unit
 
 * `OnCalendar` is set for after the US close plus a margin for the data vendor

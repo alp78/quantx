@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% set page = "positions" %}
+{% block title %}quant — positions{% endblock %}
+{% block body %}
+<h1>book</h1>
+<p class="dim">
+  Stop distance is measured from the high-water mark, which is what a trailing
+  stop is anchored to. Against entry it would read as a wider stop than the one
+  actually in force.
+</p>
+{% if positions %}
+<table>
+  <tr>
+    <th>symbol</th><th class="num">units</th><th class="num">entry</th><th>entered</th>
+    <th class="num">stop</th><th class="num">high water</th>
+    <th class="num">stop below HW</th><th class="num">days held</th><th>updated</th>
+  </tr>
+  {% for p in positions %}
+  <tr>
+    <td>{{ p.symbol }}</td>
+    <td class="num">{{ p.units }}</td>
+    <td class="num">{{ p.entry_price | money }}</td>
+    <td class="dim">{{ p.entry_time | when }}</td>
+    <td class="num">{{ p.stop | money }}</td>
+    <td class="num">{{ p.high_water | money }}</td>
+    <td class="num">{{ p.stop_distance | pct }}</td>
+    <td class="num">{{ p.days_held(now) }}</td>
+    <td class="dim">{{ p.updated_at | when }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}<p class="empty">Nothing held.</p>{% endif %}
+{% endblock %}

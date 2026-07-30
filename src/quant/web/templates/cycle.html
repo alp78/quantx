@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% set page = "cycles" %}
+{% block title %}quant — {{ cycle.cycle_id }}{% endblock %}
+{% block body %}
+<h1>cycle {{ cycle.cycle_id }}</h1>
+
+<div class="cards">
+  <div class="card">
+    <div class="label">outcome</div>
+    <div class="value {{ 'ok' if cycle.ok else 'bad' }}">{{ cycle.outcome }}</div>
+  </div>
+  <div class="card"><div class="label">started</div><div class="value">{{ cycle.started_at | when }}</div></div>
+  <div class="card"><div class="label">ended</div><div class="value">{{ cycle.ended_at | when }}</div></div>
+  <div class="card"><div class="label">orders</div><div class="value">{{ cycle.n_orders }}</div></div>
+  <div class="card">
+    <div class="label">unresolved</div>
+    <div class="value {{ 'bad' if cycle.n_unresolved else '' }}">{{ cycle.n_unresolved }}</div>
+  </div>
+</div>
+
+<h2>orders</h2>
+{% if orders %}
+<table>
+  <tr>
+    <th>order</th><th>symbol</th><th>side</th><th class="num">qty</th>
+    <th class="num">filled</th><th class="num">avg price</th><th>state</th><th>reason</th>
+  </tr>
+  {% for o in orders %}
+  <tr>
+    <td><code>{{ o.client_order_id }}</code></td>
+    <td>{{ o.symbol }}</td>
+    <td>{{ o.side }}</td>
+    <td class="num">{{ o.quantity }}</td>
+    <td class="num">{{ o.filled_quantity }}</td>
+    <td class="num">{{ o.avg_fill_price | money }}</td>
+    <td class="{{ 'bad' if o.needs_attention else 'ok' }}">{{ o.state.value }}</td>
+    <td class="dim">{{ o.reason }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}<p class="empty">This cycle placed no orders.</p>{% endif %}
+{% endblock %}

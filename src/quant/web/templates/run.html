@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% set page = "runs" %}
+{% block title %}quant — {{ run.label }}{% endblock %}
+{% block body %}
+<h1>{{ run.label }}</h1>
+<p class="dim">
+  <code>{{ run.run_id }}</code> · {{ run.kind }} ·
+  <span class="{{ '' if run.provenance.reproducible else 'warn' }}">
+    {{ run.provenance }}{{ '' if run.provenance.reproducible else ' — not reproducible' }}
+  </span>
+  · {{ run.created_at | when }}
+</p>
+
+<h2>parameters</h2>
+<table>
+  {% for key, value in run.params.items() | sort %}
+  <tr><td>{{ key }}</td><td class="num">{{ value }}</td></tr>
+  {% endfor %}
+</table>
+
+<h2>metrics</h2>
+<table>
+  {% for key, value in run.metrics.items() | sort %}
+  <tr><td>{{ key }}</td><td class="num">{{ '%.6g' % value }}</td></tr>
+  {% endfor %}
+</table>
+
+{% if history | length > 1 %}
+<h2>history</h2>
+<p class="dim">
+  Every time this experiment has been re-run. A number that moved between two
+  commits is the evidence that a fix changed a conclusion.
+</p>
+<table>
+  <tr><th>when</th><th>commit</th>{% for key in history[-1].metrics.keys() | sort %}<th class="num">{{ key }}</th>{% endfor %}</tr>
+  {% for entry in history %}
+  <tr>
+    <td class="dim">{{ entry.created_at | when }}</td>
+    <td class="{{ '' if entry.provenance.reproducible else 'warn' }}">{{ entry.provenance }}</td>
+    {% for key in history[-1].metrics.keys() | sort %}
+    <td class="num">{{ '%.6g' % entry.metrics[key] if key in entry.metrics else '—' }}</td>
+    {% endfor %}
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endblock %}

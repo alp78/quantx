@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% set page = "runs" %}
+{% block title %}quant — research{% endblock %}
+{% block body %}
+<h1>research runs</h1>
+<p class="dim">
+  A run that is not reproducible was produced from an uncommitted tree. It is
+  not wrong, but it cannot be regenerated, so it should not be quoted as if it
+  could.
+</p>
+{% if runs %}
+<table>
+  <tr><th>run</th><th>kind</th><th>label</th><th>commit</th><th>when</th></tr>
+  {% for r in runs %}
+  <tr>
+    <td><a href="/run/{{ r.run_id }}"><code>{{ r.run_id }}</code></a></td>
+    <td>{{ r.kind }}</td>
+    <td>{{ r.label }}</td>
+    <td class="{{ 'dim' if r.provenance.reproducible else 'warn' }}">
+      {{ r.provenance }}{{ '' if r.provenance.reproducible else ' — not reproducible' }}
+    </td>
+    <td class="dim">{{ r.created_at | when }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="empty">
+  Nothing recorded yet. Research scripts store results when passed
+  <code>--save</code>.
+</p>
+{% endif %}
+{% endblock %}

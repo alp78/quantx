@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}quant{% endblock %}</title>
+  <style>
+    :root {
+      --bg: #14161a; --panel: #1c1f26; --line: #2b303a;
+      --text: #dfe3ea; --dim: #8b93a3;
+      --ok: #4fb477; --warn: #d8a24a; --bad: #d1626b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+    header { border-bottom: 1px solid var(--line); padding: 0 1.5rem; }
+    nav { display: flex; gap: 1.5rem; align-items: center; height: 3rem; }
+    nav a { color: var(--dim); text-decoration: none; }
+    nav a:hover, nav a.on { color: var(--text); }
+    main { padding: 1.5rem; max-width: 1100px; }
+    h1 { font-size: 1.1rem; font-weight: 600; margin: 0 0 1rem; }
+    h2 { font-size: .95rem; font-weight: 600; margin: 2rem 0 .75rem; color: var(--dim); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: .4rem .75rem .4rem 0; border-bottom: 1px solid var(--line); }
+    th { color: var(--dim); font-weight: 500; }
+    td.num, th.num { text-align: right; padding-right: 1.5rem; }
+    .banner { padding: .75rem 1rem; border-radius: 4px; margin-bottom: 1.5rem; }
+    .banner.ok { background: rgba(79,180,119,.12); border: 1px solid var(--ok); }
+    .banner.bad { background: rgba(209,98,107,.12); border: 1px solid var(--bad); }
+    .banner ul { margin: .5rem 0 0; padding-left: 1.25rem; }
+    .cards { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+            padding: .75rem 1rem; min-width: 9rem; }
+    .card .label { color: var(--dim); font-size: .8rem; }
+    .card .value { font-size: 1.3rem; margin-top: .2rem; }
+    .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+    .dim { color: var(--dim); }
+    .empty { color: var(--dim); padding: 1rem 0; }
+    a { color: #7aa2d6; }
+    code { color: var(--dim); }
+  </style>
+</head>
+<body>
+<header>
+  <nav>
+    <strong>quant</strong>
+    <a href="/" class="{{ 'on' if page == 'today' }}">today</a>
+    <a href="/positions" class="{{ 'on' if page == 'positions' }}">positions</a>
+    <a href="/cycles" class="{{ 'on' if page == 'cycles' }}">cycles</a>
+    <a href="/runs" class="{{ 'on' if page == 'runs' }}">research</a>
+    <span style="margin-left:auto" class="{{ 'ok' if health.ok else 'bad' }}">
+      {{ 'ok' if health.ok else 'attention' }}
+    </span>
+  </nav>
+</header>
+<main>
+  {% block body %}{% endblock %}
+</main>
+</body>
+</html>
