@@ -228,3 +228,32 @@ def test_trailing_shortfall_is_only_a_warning(bars):
     report = check_result(result)
     assert "coverage" in codes(report)
     assert report.ok, "stale tail is worth flagging, not fatal"
+
+
+def test_a_frozen_price_run_is_flagged():
+    """Found by audit. A repeated close passes every other check.
+
+    A vendor repeating its last known value produces bars with zero volatility
+    and zero return — internally consistent, correctly ordered, positive, and
+    entirely fabricated. Nothing else in this module can see it.
+    """
+    frame = make_bars(40)
+    frame.loc[frame.index[10:20], "close"] = 100.0
+    report = check_frame(frame, SYM, TF, expect_continuous=False)
+
+    frozen = [i for i in report.warnings if i.check == "frozen_price"]
+    assert frozen, "a ten-bar frozen run went unreported"
+
+
+def test_ordinary_bars_are_not_called_frozen():
+    """A warning that fires on clean data is a warning nobody reads."""
+    report = check_frame(make_bars(200), SYM, TF, expect_continuous=False)
+    assert not [i for i in report.warnings if i.check == "frozen_price"]
+
+
+def test_a_short_flat_patch_is_tolerated():
+    """Thin real names print the same close for a day or two legitimately."""
+    frame = make_bars(40)
+    frame.loc[frame.index[10:13], "close"] = 100.0
+    report = check_frame(frame, SYM, TF, expect_continuous=False)
+    assert not [i for i in report.warnings if i.check == "frozen_price"]

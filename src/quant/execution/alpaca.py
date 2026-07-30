@@ -388,8 +388,21 @@ class AlpacaBroker:
         if order.order_type is OrderType.LIMIT:
             if order.limit_price is None:
                 raise ValueError(f"{order.client_order_id}: limit order without a limit price")
+            # The venue rejects anything under a dollar. Checked here, where the
+            # price is known, so an undersized order fails before it is sent
+            # rather than coming back as a rejection the cycle has to interpret.
+            self._assert_min_notional(order, order.limit_price)
             return LimitOrderRequest(limit_price=float(order.limit_price), **common)
         return MarketOrderRequest(**common)
+
+    @staticmethod
+    def _assert_min_notional(order: Order, price: Decimal) -> None:
+        notional = order.quantity * price
+        if notional < MIN_NOTIONAL:
+            raise OrderRejectedError(
+                f"{order.client_order_id}: {order.quantity} x {price} = {notional} is under "
+                f"the venue minimum of {MIN_NOTIONAL}"
+            )
 
 
 def _status_of(exc: Exception) -> int | None:

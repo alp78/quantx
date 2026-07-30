@@ -2,12 +2,19 @@
 
 Never put secrets in code or in committed files. ``.env`` is gitignored;
 ``.env.example`` documents the variables without values.
+
+**There is exactly one live-trading gate and it is not in this file.** An
+``is_live`` property used to sit here, derived from an ``environment`` setting
+nothing read. It was dead, and dead config that names a safety property is
+worse than none: the next person to need a live check would have found it,
+used it, and shipped a gate that is always false. Going live requires
+``--venue alpaca`` *and* ``ALPACA_PAPER=false``, both checked at the point of
+use.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,12 +30,7 @@ class Settings(BaseSettings):
         frozen=True,
     )
 
-    environment: Literal["research", "paper", "live"] = "research"
     log_level: str = "INFO"
-
-    #: Venue used for *historical* data. Binance honours `since` and paginates
-    #: back to 2017; Kraken silently caps at ~720 bars and must not be used here.
-    data_exchange: str = "binance"
 
     #: EODHD token. SecretStr so it cannot be printed or logged by accident —
     #: call .get_secret_value() at the point of use.
@@ -73,10 +75,6 @@ class Settings(BaseSettings):
         at all, and never silently burns a free key's 20 daily calls.
         """
         return self.eodhd_api_key.get_secret_value() if self.eodhd_api_key else "demo"
-
-    @property
-    def is_live(self) -> bool:
-        return self.environment == "live"
 
 
 settings = Settings()

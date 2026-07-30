@@ -41,6 +41,13 @@ from loguru import logger
 from quant.config import settings
 from quant.data.bulk import load_universe
 from quant.data.store import BarStore
+from quant.research.config import (
+    BENCHMARK,
+    INITIAL_EQUITY,
+    RESEARCH_END,
+    UNIVERSE_PATH,
+    WARMUP,
+)
 from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, run_portfolio
@@ -49,12 +56,6 @@ from quant.research.tax import SAFE_HARBOUR_TURNOVER, annual_turnover, assess_sa
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.strategies.targets import StopPolicy
 from quant.types import Symbol, Timeframe
-
-UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
-BENCHMARK = Symbol("SPY.US")
-END = datetime(2019, 12, 31, tzinfo=UTC)
-WARMUP = 250
-INITIAL_EQUITY = 100_000.0
 
 #: Above this, the two systems are one cluster and should be budgeted as one.
 CLUSTER_THRESHOLD = 0.7
@@ -159,7 +160,7 @@ def main() -> int:
 
     bars: dict[Symbol, pd.DataFrame] = {}
     for symbol in load_universe(UNIVERSE_PATH):
-        frame = store.read("eodhd", symbol, Timeframe.D1, since=start, until=END)
+        frame = store.read("eodhd", symbol, Timeframe.D1, since=start, until=RESEARCH_END)
         if len(frame) >= 250:
             bars[symbol] = frame
     if not bars:
@@ -168,7 +169,7 @@ def main() -> int:
     panel = Panel.from_bars(bars)
     logger.info("{} | stop policy {}", panel, policy.value)
 
-    frame = store.read("eodhd", BENCHMARK, Timeframe.D1, since=start, until=END)
+    frame = store.read("eodhd", BENCHMARK, Timeframe.D1, since=start, until=RESEARCH_END)
     if frame.empty:
         logger.error("{} not in the store; the regime filter needs it", BENCHMARK)
         return 1
@@ -265,7 +266,7 @@ def report(
         RunStore(settings.state_dir / "runs").save(
             "correlation",
             f"System 1 vs System 4 — {policy.value}, from {start}",
-            {"stop_policy": policy.value, "start": start, "end": END.year},
+            {"stop_policy": policy.value, "start": start, "end": RESEARCH_END.year},
             {
                 "daily_correlation": daily,
                 "monthly_correlation": monthly,

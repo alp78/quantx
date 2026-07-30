@@ -139,6 +139,25 @@ class OrderJournal:
             conn.executescript(_SCHEMA)
 
     @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """A connection with an explicit transaction around the whole block.
+
+        ``isolation_level=None`` makes every statement its own commit, which is
+        right for a single write and wrong for a replace-the-whole-table write:
+        the DELETE lands, the process dies, and the table is simply empty. For
+        ``positions`` that means every trailing stop's high-water mark is gone
+        and the next cycle silently resets them to their initial levels.
+        """
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+
+    @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.path, isolation_level=None, timeout=30.0)
         try:
@@ -255,32 +274,65 @@ class OrderJournal:
             digest_size=16,
         ).hexdigest()
 
+        # One transaction for the insert *and* the derived update. Under
+        # `isolation_level=None` these were two separate autocommits, so a
+        # process killed between them left the fill stored while the order
+        # still read `filled_quantity = 0`.
+        #
+        # That state was unrecoverable: the retry's INSERT reported
+        # `rowcount == 0`, the method returned early, and the order stayed
+        # SUBMITTED with nothing filled forever. Reconciliation skips SUBMITTED
+        # orders that already carry a venue id, so nothing else would have
+        # noticed either.
         with self._connect() as conn:
-            cursor = conn.execute(
-                "INSERT OR IGNORE INTO fills "
-                "(fill_key, client_order_id, quantity, price, fee, timestamp) "
-                "VALUES (?,?,?,?,?,?)",
-                (
-                    key,
-                    str(fill.client_order_id),
-                    str(fill.quantity),
-                    str(fill.price),
-                    str(fill.fee),
-                    fill.timestamp.isoformat(),
-                ),
-            )
-            if cursor.rowcount == 0:
-                return False
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = conn.execute(
+                    "INSERT OR IGNORE INTO fills "
+                    "(fill_key, client_order_id, quantity, price, fee, timestamp) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (
+                        key,
+                        str(fill.client_order_id),
+                        str(fill.quantity),
+                        str(fill.price),
+                        str(fill.fee),
+                        fill.timestamp.isoformat(),
+                    ),
+                )
+                was_new = cursor.rowcount > 0
 
-            rows = conn.execute(
-                "SELECT quantity, price FROM fills WHERE client_order_id = ?",
-                (str(fill.client_order_id),),
-            ).fetchall()
+                # Recomputed even when the fill was already stored. The work is
+                # a SELECT and an UPDATE over a handful of rows, and doing it
+                # unconditionally means an order left inconsistent by an older
+                # crash heals on the next pass instead of staying stuck.
+                rows = conn.execute(
+                    "SELECT quantity, price FROM fills WHERE client_order_id = ?",
+                    (str(fill.client_order_id),),
+                ).fetchall()
 
-        quantity = sum((Decimal(r["quantity"]) for r in rows), Decimal(0))
-        notional = sum((Decimal(r["quantity"]) * Decimal(r["price"]) for r in rows), Decimal(0))
-        average = notional / quantity if quantity else None
-        state = OrderState.FILLED if quantity >= record.quantity else OrderState.PARTIAL
+                quantity = sum((Decimal(r["quantity"]) for r in rows), Decimal(0))
+                notional = sum(
+                    (Decimal(r["quantity"]) * Decimal(r["price"]) for r in rows), Decimal(0)
+                )
+                average = notional / quantity if quantity else None
+                state = OrderState.FILLED if quantity >= record.quantity else OrderState.PARTIAL
+
+                conn.execute(
+                    "UPDATE orders SET state = ?, filled_quantity = ?, avg_fill_price = ?, "
+                    "updated_at = ? WHERE client_order_id = ?",
+                    (
+                        state.value,
+                        str(quantity),
+                        None if average is None else str(average),
+                        datetime.now(UTC).isoformat(),
+                        str(fill.client_order_id),
+                    ),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
 
         if quantity > record.quantity:
             logger.error(
@@ -290,14 +342,7 @@ class OrderJournal:
                 quantity,
                 record.quantity,
             )
-
-        self.update(
-            fill.client_order_id,
-            state,
-            filled_quantity=quantity,
-            avg_fill_price=average,
-        )
-        return True
+        return was_new
 
     # -- reading ----------------------------------------------------------
 
@@ -418,7 +463,7 @@ class OrderJournal:
         reached without a human.
         """
         now = datetime.now(UTC).isoformat()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute("DELETE FROM baseline")
             conn.executemany(
                 "INSERT INTO baseline (symbol, quantity, accepted_at) VALUES (?,?,?)",
@@ -451,7 +496,7 @@ class OrderJournal:
         date is stable; the index is derived from it on the way back in.
         """
         now = datetime.now(UTC).isoformat()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute("DELETE FROM positions")
             conn.executemany(
                 "INSERT INTO positions "

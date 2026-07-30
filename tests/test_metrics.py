@@ -24,6 +24,10 @@ from quant.research.metrics import (
     win_loss_ratio,
     win_rate,
 )
+from quant.research.panel import Panel
+from quant.research.synthetic import random_walk_bars
+from quant.strategies.indicators import atr_frame
+from quant.types import Symbol
 
 # pandas-stubs types the Timestamp constructor as possibly returning NaT.
 ENTRY = cast(pd.Timestamp, pd.Timestamp("2024-01-01", tz="UTC"))
@@ -175,3 +179,35 @@ def test_fx_is_forward_filled_onto_the_equity_index():
     dual = to_home_currency(equity, fx)
     assert dual.home.notna().all()
     assert dual.home.iloc[-1] == pytest.approx(130.0 * 0.9)
+
+
+def test_atr_matches_the_unvectorised_formulation():
+    """Pins the vectorisation of true range, including the first bar.
+
+    The obvious rewrite uses ``np.maximum``, which propagates the NaN from the
+    shifted previous close into bar 0 — the value the Wilder average is seeded
+    from. Every later true range stayed identical, so nothing failed; the whole
+    ATR series just converged from a different start. ``np.fmax`` skips NaN the
+    way the ``groupby.max`` it replaced did.
+    """
+    bars = {Symbol(f"S{i}"): random_walk_bars(300, seed=i) for i in range(4)}
+    panel = Panel.from_bars(bars, min_participation=0.0)
+    window = 40
+
+    previous_close = panel.close.shift(1)
+    reference = (
+        pd.concat(
+            [
+                panel.high - panel.low,
+                (panel.high - previous_close).abs(),
+                (panel.low - previous_close).abs(),
+            ]
+        )
+        .groupby(level=0)
+        .max()
+        .reindex(panel.index)
+        .ewm(alpha=1.0 / window, min_periods=window, adjust=False)
+        .mean()
+    )
+
+    pd.testing.assert_frame_equal(atr_frame(panel, window), reference)

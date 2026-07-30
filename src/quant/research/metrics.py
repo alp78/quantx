@@ -34,6 +34,13 @@ __all__ = [
 CRYPTO_PERIODS = 365
 EQUITY_PERIODS = 252
 
+#: Equities are the default because they are what this project trades. It used
+#: to be 365, which silently inflated Sharpe by sqrt(365/252) ~ 1.20 and
+#: overstated CAGR by treating 252 trading days as 0.69 of a year. Every
+#: production script passed the override explicitly, so the bug was latent --
+#: but a new script that forgot would have produced wrong numbers that looked
+#: entirely reasonable.
+
 #: Standard deviations below this are treated as zero variation.
 #: An exact ``sd == 0`` check is not enough: a constant return series gives
 #: ~1e-18 rather than 0 in floating point, which turns Sharpe into ~1e17. Any
@@ -42,7 +49,7 @@ EQUITY_PERIODS = 252
 _MIN_RETURN_STD = 1e-12
 
 
-def cagr(equity: pd.Series, periods_per_year: int = CRYPTO_PERIODS) -> float:
+def cagr(equity: pd.Series, periods_per_year: int = EQUITY_PERIODS) -> float:
     """Compound annual growth rate."""
     if len(equity) < 2:
         return 0.0
@@ -89,7 +96,7 @@ def max_drawdown_duration(equity: pd.Series) -> int:
 
 def sharpe(
     returns: pd.Series,
-    periods_per_year: int = CRYPTO_PERIODS,
+    periods_per_year: int = EQUITY_PERIODS,
     risk_free_rate: float = 0.0,
 ) -> float:
     """Annualised Sharpe ratio. Zero when there is no variation."""
@@ -169,7 +176,7 @@ class PerformanceSummary:
         )
 
 
-def summarise(result: BacktestResult, periods_per_year: int = CRYPTO_PERIODS) -> PerformanceSummary:
+def summarise(result: BacktestResult, periods_per_year: int = EQUITY_PERIODS) -> PerformanceSummary:
     """Every gate metric in one object."""
     growth = cagr(result.equity, periods_per_year)
     drawdown = max_drawdown(result.equity)

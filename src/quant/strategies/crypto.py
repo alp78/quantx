@@ -38,10 +38,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
 import pandas as pd
 
 from quant.research.panel import Panel
+from quant.strategies.bensdorp import TrendSystemBase
 from quant.strategies.indicators import (
     atr_frame,
     historic_volatility,
@@ -63,7 +63,7 @@ CRYPTO_LOT_SIZE = 1e-6
 
 
 @dataclass(slots=True)
-class CryptoTrendLowVolatility:
+class CryptoTrendLowVolatility(TrendSystemBase):
     """System 4's logic on a crypto panel.
 
     Filter    average daily dollar volume over ``dollar_volume_window`` days
@@ -75,10 +75,6 @@ class CryptoTrendLowVolatility:
     Trailing  20%
     Sizing    2% risk, 10% cap, 10 positions
     """
-
-    max_positions: int = 10
-    risk_fraction: float = 0.02
-    max_position_fraction: float = 0.10
 
     #: $10M/day is roughly the bottom of what is tradeable on Binance without
     #: moving the book. It is not comparable to the equity system's $100M: the
@@ -97,10 +93,6 @@ class CryptoTrendLowVolatility:
     atr_multiple: float = 1.5
     _trailing: float = 0.20
 
-    _eligible: pd.DataFrame | None = None
-    _rank: pd.DataFrame | None = None
-    _atr: pd.DataFrame | None = None
-
     @property
     def name(self) -> str:
         return "Crypto: Trend Low Volatility (System 4 port)"
@@ -108,6 +100,13 @@ class CryptoTrendLowVolatility:
     @property
     def trailing_stop_pct(self) -> float:
         return self._trailing
+
+    @property
+    def _rank_ascending(self) -> bool:
+        # Lowest 4-day RSI first: the most oversold coin ranks best. The base
+        # defaults to descending for the momentum system, so this must be
+        # stated or the ranking silently inverts.
+        return True
 
     def prepare(self, panel: Panel, benchmark: pd.Series | None) -> None:
         liquidity = panel.dollar_volume.rolling(
@@ -125,26 +124,19 @@ class CryptoTrendLowVolatility:
         regime = index_above_sma(benchmark, panel, self.index_sma)
         setup = panel.close > sma(panel.close, self.trend_sma)
 
-        self._eligible = (liquid & calm & setup & panel.tradable).mul(regime, axis=0)
-        self._rank = rsi_frame(panel.close, self.rsi_window)
-        self._atr = atr_frame(panel, self.atr_window)
-
-    def ranked_candidates(self, i: int) -> list[Symbol]:
-        if self._eligible is None or self._rank is None:
-            raise RuntimeError("prepare() must be called before ranked_candidates()")
-
-        eligible = self._eligible.iloc[i]
-        if not bool(eligible.any()):
-            return []
-        scores = self._rank.iloc[i].where(eligible).dropna()
-        if scores.empty:
-            return []
-        return [Symbol(s) for s in scores.sort_values(ascending=True).index]
+        # Cached through the shared base, which ranks over numpy arrays.
+        #
+        # This class used to carry its own pandas ranking loop. When the equity
+        # base was moved off per-row indexing for a 3.1x win, this copy stayed
+        # behind — so one rule had two implementations that had already begun
+        # to differ, which is the failure this project treats as cardinal.
+        # Ranking is ascending here (most oversold first), as it was.
+        self._cache(
+            panel,
+            (liquid & calm & setup & panel.tradable).mul(regime, axis=0),
+            rsi_frame(panel.close, self.rsi_window),
+            atr_frame(panel, self.atr_window),
+        )
 
     def initial_stop(self, symbol: Symbol, i: int, fill_price: float) -> float:
-        if self._atr is None:
-            raise RuntimeError("prepare() must be called first")
-        atr = self._atr.to_numpy()[i, self._atr.columns.get_loc(symbol)]
-        if not np.isfinite(atr) or atr <= 0:
-            return float("nan")
-        return fill_price - self.atr_multiple * float(atr)
+        return self._atr_stop(symbol, i, fill_price, self.atr_multiple)

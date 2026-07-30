@@ -106,6 +106,7 @@ def _plan(
     timeframe: Timeframe,
     *,
     since: datetime,
+    until: datetime | None,
     skip_existing: bool,
     result: BulkResult,
 ) -> list[Symbol]:
@@ -133,6 +134,12 @@ def _plan(
             result.partial[symbol] = "stored data does not reach the requested window"
         elif stored.index[0] > since + _COVERAGE_SLACK:
             result.partial[symbol] = f"starts {stored.index[0].date()}, requested {since.date()}"
+        elif until is not None and stored.index[-1] < until - _COVERAGE_SLACK:
+            # Only the *start* was checked before, so a symbol whose data
+            # stopped two years early was silently accepted as complete. A
+            # delisting explains many of these legitimately, which is why it is
+            # recorded rather than refetched.
+            result.partial[symbol] = f"ends {stored.index[-1].date()}, requested {until.date()}"
 
     if result.partial:
         logger.warning(
@@ -172,6 +179,7 @@ def download_universe(
         symbols,
         timeframe,
         since=since,
+        until=until,
         skip_existing=skip_existing,
         result=result,
     )

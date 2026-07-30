@@ -7,6 +7,7 @@ readable rather than as a position that came out wrong.
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -23,6 +24,7 @@ from quant.execution.state import OrderState
 from quant.notify.telegram import TelegramNotifier, format_digest
 from quant.risk.kill_switch import KillSwitch, TradingState
 from quant.run_cycle import load_targets, main
+from quant.strategies.targets import PositionState
 from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Symbol
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -607,3 +609,85 @@ def test_the_baseline_does_not_double_count_the_journals_own_orders(
         )
     )
     assert Symbol("BBB") in reconcile(journal, broker).drift
+
+
+def test_a_stranded_fill_heals_on_the_next_report(journal: OrderJournal, tmp_path: Path):
+    """Found by audit. A crash between the two writes stranded the fill forever.
+
+    The INSERT into fills and the derived UPDATE of the order were separate
+    autocommits. Dying between them left the fill stored while the order still
+    read filled_quantity = 0 — and the retry's INSERT reported rowcount == 0,
+    so the method returned before recomputing. The order stayed SUBMITTED with
+    nothing filled, and reconciliation skips SUBMITTED orders carrying a venue
+    id, so nothing else noticed either.
+    """
+    order = an_order(quantity="10")
+    journal.record_intent(order, "C1")
+    journal.update(order.client_order_id, OrderState.SUBMITTED, broker_order_id=OrderId("v1"))
+
+    fill = Fill(
+        order_id=OrderId("v1"),
+        client_order_id=order.client_order_id,
+        symbol=order.symbol,
+        side=order.side,
+        quantity=Decimal(10),
+        price=Decimal(100),
+        fee=Decimal(0),
+        timestamp=datetime(2026, 7, 31, tzinfo=UTC),
+    )
+
+    # Reproduce the stranded state exactly: the fill row present under the key
+    # record_fill derives, the order never updated. Writing a second fill row
+    # under a made-up key would be a different bug (a double-count), not this
+    # one.
+    journal.record_fill(fill)
+    with sqlite3.connect(journal.path) as conn:
+        conn.execute(
+            "UPDATE orders SET filled_quantity = '0', avg_fill_price = NULL, state = ? "
+            "WHERE client_order_id = ?",
+            (OrderState.SUBMITTED.value, str(order.client_order_id)),
+        )
+    stuck = journal.get(order.client_order_id)
+    assert stuck is not None
+    assert stuck.filled_quantity == Decimal(0)
+
+    # Next cycle, the venue re-reports the same fill, as venues do.
+    journal.record_fill(fill)
+
+    healed = journal.get(order.client_order_id)
+    assert healed is not None
+    assert healed.state is OrderState.FILLED
+    assert healed.filled_quantity == Decimal(10)
+
+
+def test_save_positions_is_all_or_nothing(journal: OrderJournal, monkeypatch):
+    """A crashed rewrite must not leave the book empty.
+
+    DELETE auto-committed on its own, so dying before the INSERT wiped every
+    trailing stop's high-water mark — and the next cycle would reset them all
+    to their initial levels, giving back locked-in gains with no error.
+    """
+    calendar = [datetime(2026, 7, 30, tzinfo=UTC)]
+    state = PositionState(
+        symbol=Symbol("AAA"),
+        units=1.0,
+        entry_price=100.0,
+        entry_bar=0,
+        stop=90.0,
+        high_water=120.0,
+    )
+    journal.save_positions({Symbol("AAA"): state}, calendar=calendar)
+
+    def explode(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    # Fails while building the rows for executemany — i.e. after the DELETE has
+    # run, which is precisely the window the transaction has to cover.
+    monkeypatch.setattr("quant.execution.journal._bar_time", explode)
+    with pytest.raises(sqlite3.OperationalError):
+        journal.save_positions({Symbol("BBB"): state}, calendar=calendar)
+    monkeypatch.undo()
+
+    survived = journal.positions(calendar=calendar)
+    assert Symbol("AAA") in survived, "rollback did not restore the book"
+    assert survived[Symbol("AAA")].high_water == 120.0

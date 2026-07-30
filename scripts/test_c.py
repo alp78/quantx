@@ -68,6 +68,15 @@ from loguru import logger
 from quant.config import settings
 from quant.data.bulk import load_universe
 from quant.data.store import BarStore
+from quant.research.config import (
+    BENCHMARK,
+    IBKR_COMMISSION_PER_SHARE,
+    IBKR_MIN_COMMISSION,
+    INITIAL_EQUITY,
+    RESEARCH_END,
+    SLIPPAGE_RATE,
+    UNIVERSE_PATH,
+)
 from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown, max_drawdown_duration
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, PortfolioStrategy, run_portfolio
@@ -76,16 +85,6 @@ from quant.research.tax import assess_safe_harbour
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.strategies.targets import StopPolicy
 from quant.types import Symbol, Timeframe
-
-UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
-BENCHMARK = Symbol("SPY.US")
-END = datetime(2019, 12, 31, tzinfo=UTC)
-
-#: Bensdorp's commission assumption: Interactive Brokers' tiered structure.
-COMMISSION_PER_SHARE = 0.005
-MIN_COMMISSION = 1.0
-SLIPPAGE_RATE = 0.0005
-INITIAL_EQUITY = 100_000.0
 
 
 @dataclass(frozen=True)
@@ -128,7 +127,7 @@ SYSTEMS = {
 def load_panel(store: BarStore, symbols: list[Symbol], start: datetime) -> Panel:
     bars: dict[Symbol, pd.DataFrame] = {}
     for symbol in symbols:
-        frame = store.read("eodhd", symbol, Timeframe.D1, since=start, until=END)
+        frame = store.read("eodhd", symbol, Timeframe.D1, since=start, until=RESEARCH_END)
         if len(frame) >= 250:
             bars[symbol] = frame
     if not bars:
@@ -264,12 +263,12 @@ def save_run(
             "system": spec.key,
             "stop_policy": policy.value,
             "start": start.year,
-            "end": END.year,
+            "end": RESEARCH_END.year,
             "symbols": n_symbols,
             "warmup": spec.warmup,
             "initial_equity": INITIAL_EQUITY,
-            "commission_per_share": COMMISSION_PER_SHARE,
-            "min_commission": MIN_COMMISSION,
+            "commission_per_share": IBKR_COMMISSION_PER_SHARE,
+            "min_commission": IBKR_MIN_COMMISSION,
             "slippage_rate": SLIPPAGE_RATE,
         },
         {
@@ -313,7 +312,7 @@ def main() -> int:
     panel = load_panel(store, load_universe(UNIVERSE_PATH), start)
     logger.info("{}", panel)
 
-    frame = store.read("eodhd", BENCHMARK, Timeframe.D1, since=start, until=END)
+    frame = store.read("eodhd", BENCHMARK, Timeframe.D1, since=start, until=RESEARCH_END)
     if frame.empty:
         logger.error("{} not in the store; the regime filter needs it", BENCHMARK)
         return 1
@@ -336,8 +335,8 @@ def main() -> int:
             system,
             benchmark=benchmark,
             initial_equity=INITIAL_EQUITY,
-            commission_per_share=COMMISSION_PER_SHARE,
-            min_commission=MIN_COMMISSION,
+            commission_per_share=IBKR_COMMISSION_PER_SHARE,
+            min_commission=IBKR_MIN_COMMISSION,
             slippage_rate=SLIPPAGE_RATE,
             warmup=spec.warmup,
             stop_policy=policy,

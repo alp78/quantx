@@ -166,14 +166,17 @@ class BarStore:
         if not path.exists():
             return self._empty()
 
-        frame = pq.read_table(path, schema=SCHEMA).to_pandas()
-        frame = frame.set_index(TIMESTAMP_INDEX).sort_index()
-
+        # Pushed into the reader rather than applied after. The panel load
+        # opens ~16,000 of these per cycle and most requests want a window, so
+        # decoding rows only to drop them is the bulk of that cost.
+        filters = []
         if since is not None:
-            frame = frame[frame.index >= since]
+            filters.append((TIMESTAMP_INDEX, ">=", since))
         if until is not None:
-            frame = frame[frame.index <= until]
-        return frame
+            filters.append((TIMESTAMP_INDEX, "<=", until))
+
+        table = pq.read_table(path, schema=SCHEMA, filters=filters or None)
+        return table.to_pandas().set_index(TIMESTAMP_INDEX).sort_index()
 
     def upsert(self, provider: str, symbol: Symbol, timeframe: Timeframe, df: pd.DataFrame) -> Path:
         """Merge new bars into what is stored. Newer values win on collision."""

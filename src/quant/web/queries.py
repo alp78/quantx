@@ -246,10 +246,20 @@ class JournalView:
         return [_to_cycle(row) for row in self._rows(sql, (OrderState.FILLED, *unresolved, limit))]
 
     def cycle(self, cycle_id: str) -> CycleSummary | None:
-        for summary in self.cycles(limit=1_000_000):
-            if summary.cycle_id == cycle_id:
-                return summary
-        return None
+        """One cycle, fetched by id rather than by scanning every cycle."""
+        sql = """
+            SELECT c.cycle_id, c.started_at, c.ended_at, c.outcome,
+                   COUNT(o.client_order_id) AS n_orders,
+                   SUM(CASE WHEN o.state = ? THEN 1 ELSE 0 END) AS n_filled,
+                   SUM(CASE WHEN o.state IN (?, ?, ?) THEN 1 ELSE 0 END) AS n_unresolved
+              FROM cycles c
+              LEFT JOIN orders o ON o.cycle_id = c.cycle_id
+             WHERE c.cycle_id = ?
+             GROUP BY c.cycle_id
+        """
+        unresolved = (OrderState.INTENT, OrderState.SUBMITTED, OrderState.UNKNOWN)
+        rows = self._rows(sql, (OrderState.FILLED, *unresolved, cycle_id))
+        return _to_cycle(rows[0]) if rows else None
 
     def orders(self, cycle_id: str | None = None, *, limit: int = 500) -> list[OrderRow]:
         sql = "SELECT * FROM orders"
@@ -353,9 +363,14 @@ class JournalView:
                 + ", ".join(sorted({str(o.symbol) for o in unresolved}))
             )
 
-        history = self.equity_history()
-        equity = history[-1].equity if history else None
-        peak = max((p.equity for p in history), default=None)
+        # Both in SQL. Loading the whole equity history to take a max meant the
+        # front page got slower every day the system ran.
+        latest = self._rows("SELECT equity FROM equity ORDER BY observed_at DESC LIMIT 1")
+        highest = self._rows("SELECT MAX(CAST(equity AS REAL)) AS peak FROM equity")
+        equity = Decimal(latest[0]["equity"]) if latest else None
+        peak = (
+            Decimal(str(highest[0]["peak"])) if highest and highest[0]["peak"] is not None else None
+        )
         drawdown = 0.0
         state = TradingState.NORMAL
         if equity is not None and peak is not None and peak > 0:

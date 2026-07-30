@@ -408,6 +408,12 @@ def main(argv: list[str] | None = None) -> int:
             "--targets file containing {}."
         )
 
+    # The journal's system label has to name the system that actually decided,
+    # or a book built by System 1 is recorded under system4 and the audit trail
+    # says something untrue about where a position came from.
+    if args.strategy:
+        args.system = f"system{args.strategy}"
+
     now = datetime.now(UTC)
     cycle_id = args.cycle_id or f"{now:%Y%m%d}"
 

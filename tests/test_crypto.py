@@ -63,7 +63,7 @@ def test_volatility_quantile_does_not_look_ahead():
     system = CryptoTrendLowVolatility()
     system.prepare(panel, benchmark)
     assert system._eligible is not None
-    before = system._eligible.iloc[:400].copy()
+    before = system._eligible[:400].copy()
 
     # Rewrite the future beyond recognition, keep the past byte-identical.
     tampered = {s: f.copy() for s, f in bars.items()}
@@ -73,7 +73,7 @@ def test_volatility_quantile_does_not_look_ahead():
     later = CryptoTrendLowVolatility()
     later.prepare(Panel.from_bars(tampered, min_participation=0.0, scrub=False), benchmark)
     assert later._eligible is not None
-    pd.testing.assert_frame_equal(before, later._eligible.iloc[:400])
+    np.testing.assert_array_equal(before, later._eligible[:400])
 
 
 def test_volatility_filter_keeps_roughly_the_calm_half():
@@ -82,7 +82,7 @@ def test_volatility_filter_keeps_roughly_the_calm_half():
     system.prepare(panel, rising(panel.index))
     assert system._eligible is not None
 
-    eligible = system._eligible.iloc[-1]
+    eligible = system._eligible[-1]
     assert 0 < int(eligible.sum()) <= panel.n_symbols // 2 + 1
 
 
@@ -93,7 +93,7 @@ def test_a_tighter_quantile_admits_fewer_coins():
         system = CryptoTrendLowVolatility(volatility_quantile=q)
         system.prepare(panel, rising(panel.index))
         assert system._eligible is not None
-        counts.append(int(system._eligible.to_numpy().sum()))
+        counts.append(int(system._eligible.sum()))
     assert counts[0] <= counts[1] <= counts[2], f"not monotonic in the quantile: {counts}"
 
 

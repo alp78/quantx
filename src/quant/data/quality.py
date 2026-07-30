@@ -242,7 +242,45 @@ def _check_values(df: pd.DataFrame, idx: pd.DatetimeIndex) -> list[QualityIssue]
             )
         )
 
+    issues.extend(_check_frozen(df, idx))
     return issues
+
+
+#: Consecutive identical closes before a run is called frozen.
+#:
+#: A halted or illiquid name genuinely prints the same close for days, so this
+#: is a WARNING. Five is long enough to skip ordinary thin trading and short
+#: enough to catch a vendor repeating its last known value — which is the
+#: dangerous case, because a frozen run has zero volatility and zero return and
+#: therefore passes every other check in this module while being fabricated.
+_FROZEN_RUN = 5
+
+
+def _check_frozen(df: pd.DataFrame, idx: pd.DatetimeIndex) -> list[QualityIssue]:
+    """Runs of an identical close, which a vendor backfill looks exactly like."""
+    close = df["close"].to_numpy(dtype="float64")
+    if close.size < _FROZEN_RUN:
+        return []
+
+    unchanged = np.zeros(close.size, dtype=bool)
+    unchanged[1:] = close[1:] == close[:-1]
+
+    # Length of the run of unchanged closes ending at each bar.
+    run = np.zeros(close.size, dtype=np.int64)
+    for i in range(1, close.size):
+        run[i] = run[i - 1] + 1 if unchanged[i] else 0
+
+    frozen = run >= _FROZEN_RUN - 1
+    if not bool(frozen.any()):
+        return []
+    return [
+        _warn(
+            "frozen_price",
+            f"{int(frozen.sum())} bars end a run of {_FROZEN_RUN}+ identical closes",
+            count=int(frozen.sum()),
+            sample=_sample(idx[frozen]),
+        )
+    ]
 
 
 def _check_ohlc(df: pd.DataFrame, idx: pd.DatetimeIndex) -> list[QualityIssue]:

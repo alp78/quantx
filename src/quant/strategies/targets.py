@@ -254,6 +254,9 @@ class EntryFunnel:
 
     slots_free: int = 0
     already_held: int = 0
+    already_exiting: int = 0
+    """Held, but decided out this cycle — the slot is free, the symbol is not."""
+
     no_quote: int = 0
     """No bar, or a bar that is not tradable."""
 
@@ -268,6 +271,12 @@ class EntryFunnel:
     """Sized to less than the smallest increment the venue accepts. **This is
     the one that means a misconfiguration rather than a market state**: it fires
     for every candidate at once when the lot size does not suit the account."""
+
+    no_cash: bool = False
+    """Sizing never started: no free slots, no equity, or no cash.
+
+    Without this the early return produced a funnel of all zeros — the same
+    unexplained silence the funnel exists to remove."""
 
     taken: int = 0
 
@@ -289,7 +298,9 @@ class EntryFunnel:
             f"{self.taken} taken "
             f"({self.already_held:,} held, {self.no_quote:,} no quote, "
             f"{self.no_usable_stop:,} no usable stop, "
-            f"{self.untradeable:,} untradeable, {self.below_one_lot:,} below one lot)"
+            f"{self.untradeable:,} untradeable, {self.below_one_lot:,} below one lot"
+            + (", no cash or no free slot" if self.no_cash else "")
+            + ")"
         )
 
 
@@ -370,7 +381,15 @@ def plan_entries_with_funnel(
     """:func:`plan_entries`, and an account of what happened to the rest."""
     free = rules.max_positions - sum(1 for s in positions if s not in exiting)
     counts = dict.fromkeys(
-        ("already_held", "no_quote", "no_usable_stop", "untradeable", "below_one_lot"), 0
+        (
+            "already_held",
+            "already_exiting",
+            "no_quote",
+            "no_usable_stop",
+            "untradeable",
+            "below_one_lot",
+        ),
+        0,
     )
 
     def funnel(entries: list[Entry]) -> EntryFunnel:
@@ -379,7 +398,8 @@ def plan_entries_with_funnel(
         )
 
     if free <= 0 or equity <= 0 or cash <= 0:
-        return [], funnel([])
+        starved = replace(funnel([]), no_cash=True)
+        return [], starved
 
     available = cash * (1.0 - rules.cash_buffer)
     entries: list[Entry] = []
@@ -387,7 +407,10 @@ def plan_entries_with_funnel(
         if len(entries) >= free:
             break
         if symbol in positions:
-            counts["already_held"] += 1
+            # An exiting position frees its slot but still occupies its symbol.
+            # Counting it as "already held" made the diagnostic overstate the
+            # held book on exactly the cycles where entries and exits mix.
+            counts["already_exiting" if symbol in exiting else "already_held"] += 1
             continue
 
         quote = quotes.get(symbol)

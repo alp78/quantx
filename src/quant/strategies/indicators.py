@@ -36,18 +36,27 @@ def atr_frame(panel: Panel, window: int) -> pd.DataFrame:
     real data: identical to three decimal places past bar 200.
     """
     previous_close = panel.close.shift(1)
-    true_range = (
-        pd.concat(
-            [
-                panel.high - panel.low,
-                (panel.high - previous_close).abs(),
-                (panel.low - previous_close).abs(),
-            ]
-        )
-        .groupby(level=0)
-        .max()
+    # Elementwise maximum over three frames, not concat + groupby. The latter
+    # stacks a 3x copy of the whole panel and then regroups it — on the
+    # production universe that is three full copies of a 16,000-column frame
+    # before any arithmetic happens.
+    #
+    # ``fmax``, not ``maximum``: the previous close is NaN on the first bar, and
+    # ``maximum`` propagates that while ``groupby.max`` skipped it. Using
+    # ``maximum`` here silently turned the first true range — the value the
+    # Wilder average is seeded from — into NaN. Rows 1+ were identical, so
+    # nothing failed; only the seed moved.
+    true_range = pd.DataFrame(
+        np.fmax(
+            np.fmax(
+                (panel.high - panel.low).to_numpy(),
+                (panel.high - previous_close).abs().to_numpy(),
+            ),
+            (panel.low - previous_close).abs().to_numpy(),
+        ),
+        index=panel.close.index,
+        columns=panel.close.columns,
     )
-    true_range = true_range.reindex(panel.index)
     return true_range.ewm(alpha=1.0 / window, min_periods=window, adjust=False).mean()
 
 

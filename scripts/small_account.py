@@ -47,6 +47,17 @@ from loguru import logger
 from quant.config import settings
 from quant.data.bulk import load_universe
 from quant.data.store import BarStore
+from quant.research.config import (
+    ALPACA_COMMISSION_PER_SHARE,
+    ALPACA_MIN_COMMISSION,
+    BENCHMARK,
+    IBKR_COMMISSION_PER_SHARE,
+    IBKR_MIN_COMMISSION,
+    RESEARCH_END,
+    SLIPPAGE_RATE,
+    UNIVERSE_PATH,
+    WARMUP,
+)
 from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown, sharpe
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioResult, run_portfolio
@@ -58,25 +69,18 @@ from quant.strategies.targets import StopPolicy
 from quant.types import Symbol, Timeframe
 
 BUILDERS = {"1": LongTrendHighMomentum, "4": LongTrendLowVolatility}
-UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
-BENCHMARK = Symbol("SPY.US")
-WARMUP = 250
 
 #: Alpaca charges no commission on US equities. Regulatory fees on sales are
 #: billed monthly rather than per fill, and at this size they are pennies a
 #: year — modelling them as zero is closer to the truth than inventing a
 #: per-trade number.
-ALPACA_COMMISSION_PER_SHARE = 0.0
-ALPACA_MIN_COMMISSION = 0.0
 
 #: Bensdorp's stated assumption: Interactive Brokers' tiered schedule.
-IBKR_COMMISSION_PER_SHARE = 0.005
-IBKR_MIN_COMMISSION = 1.0
 
 #: Slippage is the entire cost model once commission is zero, so it is swept
 #: rather than assumed. 5bp is the project's existing figure; 10bp is a fair
 #: guess for retail marketable orders; 25bp is what thin names cost.
-SLIPPAGE_SWEEP = (0.0005, 0.0010, 0.0025)
+SLIPPAGE_SWEEP = (SLIPPAGE_RATE, 0.0010, 0.0025)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +141,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     start = datetime(args.start, 1, 1, tzinfo=UTC)
-    end = datetime(2019, 12, 31, tzinfo=UTC)
+    end = RESEARCH_END
 
     store = BarStore(settings.parquet_dir)
     bars: dict[Symbol, pd.DataFrame] = {}
@@ -159,7 +163,7 @@ def main() -> int:
             lot_size=1.0,
             commission_per_share=IBKR_COMMISSION_PER_SHARE,
             min_commission=IBKR_MIN_COMMISSION,
-            slippage_rate=0.0005,
+            slippage_rate=SLIPPAGE_RATE,
         )
     ]
     scenarios += [

@@ -42,6 +42,7 @@ from quant.types import Symbol
 __all__ = [
     "LongTrendHighMomentum",
     "LongTrendLowVolatility",
+    "TrendSystemBase",
     "atr_frame",
     "historic_volatility",
     "rsi_frame",
@@ -49,7 +50,7 @@ __all__ = [
 
 
 @dataclass(slots=True)
-class _TrendSystemBase:
+class TrendSystemBase:
     """Shared machinery. Both systems differ only in filters, setup and ranking.
 
     **Indicators are cached as numpy, not pandas.** ``ranked_candidates`` is
@@ -119,7 +120,7 @@ class _TrendSystemBase:
 
 
 @dataclass(slots=True)
-class LongTrendHighMomentum(_TrendSystemBase):
+class LongTrendHighMomentum(TrendSystemBase):
     """System 1.
 
     Filter    average daily dollar volume > $50M over 20 days, minimum price $5
@@ -178,7 +179,7 @@ class LongTrendHighMomentum(_TrendSystemBase):
 
 
 @dataclass(slots=True)
-class LongTrendLowVolatility(_TrendSystemBase):
+class LongTrendLowVolatility(TrendSystemBase):
     """System 4.
 
     Filter    average daily dollar volume > $100M over 50 days,

@@ -267,7 +267,17 @@ class RunStore:
         return self._root
 
     def path_for(self, run_id: str) -> Path:
-        return self._root / run_id
+        """The directory for a run, refusing anything that escapes the root.
+
+        ``run_id`` reaches this from a URL query parameter on ``/run/{id}`` and
+        ``/compare``, so ``../../.env`` would otherwise be a path the web
+        process could read. The dashboard is read-only, which bounds the damage
+        to disclosure — but disclosure of ``.env`` is the whole threat model.
+        """
+        candidate = (self._root / run_id).resolve()
+        if not candidate.is_relative_to(self._root.resolve()):
+            raise ValueError(f"run id {run_id!r} escapes the run store")
+        return candidate
 
     # -- writing ----------------------------------------------------------
 
