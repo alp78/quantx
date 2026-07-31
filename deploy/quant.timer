@@ -3,9 +3,14 @@ Description=schedule the quant trading cycle
 Documentation=file://%h/quant/docs/RUNBOOK.md
 
 [Timer]
-# 22:15 UTC on weekdays: after the 21:00 UTC US close, with margin for the data
-# vendor to publish the day's bars. Adjust with the venue, not with taste.
-OnCalendar=Mon..Fri 22:15 UTC
+# 23:45 UTC on weekdays: 45 minutes after quant-ingest.timer, which is enough
+# for the refresh (75s observed) plus its retry budget.
+#
+# **Pinned to UTC, but the US close is not.** New York closes at 20:00 UTC on
+# EDT and 21:00 UTC on EST, so a fixed UTC time sits a different distance after
+# the close depending on the season — see quant-ingest.timer for the winter gap
+# that made the old 22:15 unsafe. Adjust with the venue, not with taste.
+OnCalendar=Mon..Fri 23:45 UTC
 
 # Do not hit the vendor at the same second as every other scheduled job.
 RandomizedDelaySec=300

@@ -34,8 +34,8 @@ worth having watched a few cycles by hand before nobody is watching.
 
 ## Two timers, and why they are not chained
 
-`quant-ingest.timer` refreshes the bar store at 21:40 UTC. `quant.timer` runs
-the cycle at 22:15. The gap is the point: the cycle decides on the last stored
+`quant-ingest.timer` refreshes the bar store at 23:00 UTC. `quant.timer` runs
+the cycle at 23:45. The gap is the point: the cycle decides on the last stored
 bar, so a refresh that has not finished means the cycle either trades
 yesterday's signal or refuses to trade at all.
 

@@ -27,7 +27,7 @@ import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol
@@ -61,6 +61,8 @@ __all__ = [
     "TRADED_SYSTEM",
     "build_parser",
     "check_decisions_survive",
+    "check_freshness",
+    "last_closed_session",
     "load_targets",
     "main",
     "plan_targets",
@@ -181,23 +183,72 @@ def load_panel(store: BarStore, start: datetime) -> tuple[Panel, pd.Series]:
     return Panel.from_bars(bars), benchmark["close"]
 
 
-def check_freshness(panel: Panel, *, now: datetime, max_age: timedelta = MAX_BAR_AGE) -> None:
+def last_closed_session(broker: Broker, *, now: datetime) -> date | None:
+    """Ask the venue when trading last finished, if it can say.
+
+    Optional capability, probed rather than required, so the paper broker and
+    the tests are unaffected — the same shape as ``asset()``.
+    """
+    ask = getattr(broker, "last_closed_session", None)
+    if ask is None:
+        return None
+    try:
+        return ask(now=now)
+    except Exception as exc:
+        logger.warning("venue could not give a session calendar: {}", exc)
+        return None
+
+
+def check_freshness(
+    panel: Panel,
+    *,
+    now: datetime,
+    max_age: timedelta = MAX_BAR_AGE,
+    session: date | None = None,
+) -> None:
     """Refuse to decide on stale bars.
 
-    The failure this prevents is silent: a strategy handed a week-old bar
-    computes a perfectly well-formed signal from it and trades on the answer.
-    Nothing raises, nothing looks wrong, and the position is taken on last
-    week's prices.
+    The failure this prevents is silent: a strategy handed a stale bar computes
+    a perfectly well-formed signal from it and trades on the answer. Nothing
+    raises, nothing looks wrong, and the position is taken on last week's
+    prices.
+
+    **Counted in sessions when the venue can say, and in days otherwise.** Days
+    alone cannot tell "yesterday's bar because today is a holiday", which is
+    correct, from "yesterday's bar because the vendor had not published when the
+    cycle ran", which trades a day-old signal at today's prices. Both are one
+    day old, and only the second is wrong — so the coarse check accepts it.
+
+    That is not hypothetical. The timers are pinned to UTC while the US close
+    is not: on EST the close lands at 21:00 UTC, and the refresh used to run at
+    21:40, likely too early for a complete session. This is the check that would
+    have caught it rather than trading on it.
     """
     last = panel.index[-1].to_pydatetime()
     age = now - last
+
+    if session is not None and last.date() < session:
+        raise SystemExit(
+            f"last bar is {last:%Y-%m-%d} but the venue's most recent closed "
+            f"session was {session:%Y-%m-%d}. The bars are behind the market, "
+            "which usually means the refresh ran before the vendor published — "
+            "run scripts/update_bars.py and try again. Refusing to trade a "
+            "stale signal at today's prices (RUNBOOK section 5)."
+        )
+
     if age > max_age:
         raise SystemExit(
             f"last bar is {last:%Y-%m-%d}, {age.days} days old (limit {max_age.days}). "
             "Refusing to trade on stale data — rebuild the store, and treat this "
             "as an outage until it is fixed (RUNBOOK section 5)."
         )
-    logger.info("last bar {:%Y-%m-%d}, {} day(s) old", last, age.days)
+
+    if session is None:
+        logger.info(
+            "last bar {:%Y-%m-%d}, {} day(s) old (venue calendar unavailable)", last, age.days
+        )
+    else:
+        logger.info("last bar {:%Y-%m-%d}, current as of session {:%Y-%m-%d}", last, session)
 
 
 def _lot_sizer(broker: Broker) -> Callable[[Symbol], float] | None:
@@ -652,7 +703,7 @@ def _run(args: argparse.Namespace) -> int:
             BarStore(settings.parquet_dir), datetime(start_year, 1, 1, tzinfo=UTC)
         )
         logger.info("{}", panel)
-        check_freshness(panel, now=now)
+        check_freshness(panel, now=now, session=last_closed_session(broker, now=now))
         calendar = list(panel.index)
         plan = plan_targets(
             STRATEGIES[args.strategy](),

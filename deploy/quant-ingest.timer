@@ -3,16 +3,24 @@ Description=schedule the quant bar refresh
 Documentation=file://%h/quant/docs/RUNBOOK.md
 
 [Timer]
-# 21:40 UTC on weekdays: after the 21:00 UTC US close, and 35 minutes before
-# quant.timer fires at 22:15. The gap is the whole reason both exist — the
-# cycle decides on the last stored bar, so if the refresh has not finished the
-# cycle either trades yesterday's signal or refuses to trade at all.
+# 23:00 UTC on weekdays, 45 minutes before quant.timer at 23:45.
+#
+# **Pinned to UTC, but the US close is not.** New York closes at 20:00 UTC on
+# EDT and 21:00 UTC on EST, so any fixed UTC time sits a different distance
+# after the close depending on the season. The previous 21:40 left 1h40 in
+# summer and only 40 minutes in winter — probably not long enough for the
+# vendor to publish a complete session, and the failure would have been silent:
+# the bulk call returns nothing, the store keeps yesterday's bar, and the cycle
+# decides on a bar one day old, which the four-day freshness window happily
+# accepts. 23:00 leaves two hours in the worst case.
+#
+# `check_freshness` now also refuses any bar older than the last *closed
+# session*, so this schedule is the first line rather than the only one.
 #
 # Deliberately *not* chained with Before=/Requires= on quant.service. A failed
 # refresh must not cancel the cycle: the cycle still has to reconcile, collect
-# fills and manage stops on positions that are already open, and it refuses to
-# trade on stale bars by itself.
-OnCalendar=Mon..Fri 21:40 UTC
+# fills and manage stops on positions that are already open.
+OnCalendar=Mon..Fri 23:00 UTC
 
 # Do not hit the vendor at the same second as every other scheduled job.
 RandomizedDelaySec=300

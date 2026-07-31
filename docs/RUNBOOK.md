@@ -221,9 +221,21 @@ Never do this to `state/`.
 systemctl --user status quant-ingest.service         # why the timer's run failed
 ```
 
-`quant-ingest.timer` refreshes the store at 21:40 UTC on weekdays, 35 minutes
+`quant-ingest.timer` refreshes the store at 23:00 UTC on weekdays, 45 minutes
 before the cycle. Three API calls a session, plus one per symbol that had a
 split or dividend.
+
+**Both timers are in UTC and the US close is not.** New York closes at 20:00
+UTC on EDT and 21:00 UTC on EST, so a fixed UTC time sits a different distance
+after the close through the year — 23:00 leaves three hours in summer and two
+in winter. The earlier 21:40 left only forty minutes in winter, likely too
+little for the vendor to publish, and the resulting failure would have been
+silent: the store keeps yesterday's bar and the cycle trades a day-old signal,
+which a four-day staleness window happily accepts.
+
+That is now caught rather than merely scheduled around — `check_freshness`
+asks the venue for its most recent *closed session* and refuses any bar older
+than it. A holiday is still fine; a bar behind the market is not.
 
 That last part is not an optimisation. `adjusted_close` is derived backwards
 from the latest price, so a split rewrites *every historical bar at the vendor*

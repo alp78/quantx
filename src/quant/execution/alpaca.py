@@ -41,14 +41,20 @@ error, and the affected names would have quietly stopped being tradeable.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 from alpaca.trading.client import TradingClient
 from alpaca.trading.enums import OrderSide as VenueSide
 from alpaca.trading.enums import QueryOrderStatus, TimeInForce
-from alpaca.trading.requests import GetOrdersRequest, LimitOrderRequest, MarketOrderRequest
+from alpaca.trading.requests import (
+    GetCalendarRequest,
+    GetOrdersRequest,
+    LimitOrderRequest,
+    MarketOrderRequest,
+)
 from loguru import logger
 
 from quant.execution.broker import (
@@ -125,6 +131,12 @@ def from_venue_symbol(ticker: str) -> Symbol:
     return Symbol(f"{ticker.replace('.', '-')}{_US_SUFFIX}")
 
 
+#: The venue's own wall clock. The calendar comes back naive in this zone,
+#: and reading it as UTC would put every session close four or five hours
+#: early — inside the window this is meant to police.
+_VENUE_TZ = ZoneInfo("America/New_York")
+
+
 class _TradingClient(Protocol):
     """The slice of ``alpaca.trading.client.TradingClient`` this adapter uses.
 
@@ -140,6 +152,26 @@ class _TradingClient(Protocol):
     def cancel_order_by_id(self, order_id: Any) -> None: ...
     def get_orders(self, filter: Any = None) -> Any: ...  # noqa: A002 — the SDK's name
     def get_asset(self, symbol_or_asset_id: str) -> Any: ...
+    def get_calendar(self, filters: Any = None) -> Any: ...
+
+
+def _session_close(day: Any) -> datetime | None:
+    """When a calendar entry stopped trading, as an aware UTC instant.
+
+    The SDK hands back a naive ``datetime`` in US/Eastern. Comparing that to an
+    aware ``now`` raises; assuming it is UTC would put every close four or five
+    hours early, which is exactly the window this check exists to police.
+    """
+    close = getattr(day, "close", None)
+    session = getattr(day, "date", None)
+    if close is None or session is None:
+        return None
+    # The SDK returns a `time` here, but has returned a full `datetime` in past
+    # versions; accept either rather than break on an upgrade.
+    moment = close if isinstance(close, datetime) else datetime.combine(session, close)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=_VENUE_TZ)
+    return moment.astimezone(UTC)
 
 
 def _decimal(value: Any) -> Decimal:
@@ -304,6 +336,38 @@ class AlpacaBroker:
             placed.id,
         )
         return OrderId(str(placed.id))
+
+    def last_closed_session(self, *, now: datetime | None = None) -> date | None:
+        """Date of the most recent session that has finished trading.
+
+        The venue owns the calendar, so ask it rather than shipping a copy of
+        the NYSE holiday schedule and keeping it right forever.
+
+        This is what makes "stale" mean something on a daily-bar system.
+        Measuring staleness in calendar days cannot distinguish "yesterday's
+        bar because today is a holiday" — correct — from "yesterday's bar
+        because the vendor had not published yet when the cycle ran" — trading
+        a day-old signal at today's prices. Both are one day old.
+
+        Returns ``None`` if the venue cannot answer, which leaves the caller on
+        the coarse day-based check rather than blocking a cycle over a calendar
+        lookup.
+        """
+        moment = now or datetime.now(UTC)
+        try:
+            days = self._client.get_calendar(
+                GetCalendarRequest(start=(moment - timedelta(days=10)).date(), end=moment.date())
+            )
+        except Exception as exc:
+            logger.warning("could not read the venue calendar: {}. Falling back on bar age.", exc)
+            return None
+
+        closed: list[date] = []
+        for day in days or []:
+            shut = _session_close(day)
+            if shut is not None and shut <= moment:
+                closed.append(day.date)
+        return max(closed) if closed else None
 
     def cancel(self, order_id: OrderId) -> None:
         self._client.cancel_order_by_id(str(order_id))

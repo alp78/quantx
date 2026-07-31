@@ -19,7 +19,7 @@ venue errors onto "no" versus "I don't know".
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -81,6 +81,19 @@ class FakeAsset:
 
 
 @dataclass
+class FakeSession:
+    """One trading day, shaped like the SDK's calendar entry.
+
+    ``close`` is a naive ``time`` in US/Eastern, which is what the SDK returns —
+    reading it as UTC would put every close four or five hours early, inside the
+    window the freshness check exists to police.
+    """
+
+    date: date
+    close: time = time(16, 0)
+
+
+@dataclass
 class FakeClient:
     """Just enough venue to exercise the adapter."""
 
@@ -94,6 +107,8 @@ class FakeClient:
     unlisted: set[str] = field(default_factory=set)
     asset_lookups: list[str] = field(default_factory=list)
     raise_on_get_asset: Exception | None = None
+    calendar: list[FakeSession] = field(default_factory=list)
+    raise_on_get_calendar: Exception | None = None
     _seq: int = 0
 
     def get_account(self) -> FakeAccount:
@@ -135,6 +150,11 @@ class FakeClient:
 
     def get_orders(self, filter: Any = None) -> list[FakeOrder]:  # noqa: A002 — SDK's name
         return list(self.orders.values())
+
+    def get_calendar(self, filters: Any = None) -> list[FakeSession]:
+        if self.raise_on_get_calendar is not None:
+            raise self.raise_on_get_calendar
+        return self.calendar
 
 
 @pytest.fixture
@@ -484,3 +504,50 @@ def test_a_sell_fill_keeps_its_side(client: FakeClient, broker: AlpacaBroker):
         filled_at=EPOCH,
     )
     assert broker.get_fills(EPOCH - timedelta(days=1))[0].side is OrderSide.SELL
+
+
+# -- the session calendar ---------------------------------------------------
+
+
+def test_a_session_that_has_not_closed_yet_does_not_count(client: FakeClient, broker: AlpacaBroker):
+    """Mid-session, the last *closed* session is yesterday's.
+
+    Counting today would tell the freshness check to expect a bar that cannot
+    exist yet, and refuse every cycle run before the close.
+    """
+    client.calendar = [FakeSession(date(2026, 7, 30)), FakeSession(date(2026, 7, 31))]
+
+    # 12:09 New York on the 31st: the 31st is trading, not closed.
+    midday = datetime(2026, 7, 31, 16, 9, tzinfo=UTC)
+    assert broker.last_closed_session(now=midday) == date(2026, 7, 30)
+
+
+def test_a_session_counts_once_it_has_closed(client: FakeClient, broker: AlpacaBroker):
+    client.calendar = [FakeSession(date(2026, 7, 30)), FakeSession(date(2026, 7, 31))]
+
+    # 23:00 UTC, when the ingest timer fires: 19:00 New York, three hours shut.
+    tonight = datetime(2026, 7, 31, 23, 0, tzinfo=UTC)
+    assert broker.last_closed_session(now=tonight) == date(2026, 7, 31)
+
+
+def test_the_close_is_read_in_the_venues_timezone(client: FakeClient, broker: AlpacaBroker):
+    """The SDK returns a naive time in US/Eastern.
+
+    Read as UTC it would land four or five hours early — so a cycle running at
+    20:30 UTC would believe the 16:00 session had closed hours ago and accept a
+    bar that does not exist. That is precisely the window this guards.
+    """
+    client.calendar = [FakeSession(date(2026, 7, 31), close=time(16, 0))]
+
+    # 20:00 UTC is 16:00 New York — the closing bell exactly, so it counts.
+    assert broker.last_closed_session(now=datetime(2026, 7, 31, 20, 0, tzinfo=UTC)) == date(
+        2026, 7, 31
+    )
+    # 19:59 UTC is 15:59 New York: still trading. Read as UTC it would pass.
+    assert broker.last_closed_session(now=datetime(2026, 7, 31, 19, 59, tzinfo=UTC)) is None
+
+
+def test_a_venue_that_cannot_answer_returns_none(client: FakeClient, broker: AlpacaBroker):
+    """Falls back to the coarse day check rather than blocking a cycle."""
+    client.raise_on_get_calendar = VenueError("calendar unavailable", 500)
+    assert broker.last_closed_session(now=datetime(2026, 7, 31, 23, 0, tzinfo=UTC)) is None

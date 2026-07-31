@@ -52,6 +52,7 @@ from quant.run_cycle import (
     TRADED_SYSTEM,
     build_parser,
     check_freshness,
+    last_closed_session,
     main,
     reconcile_stop_state,
     save_stop_state,
@@ -384,6 +385,60 @@ def test_stale_bars_stop_the_cycle(panel: Panel):
 
     with pytest.raises(SystemExit, match="stale"):
         check_freshness(panel, now=last + timedelta(days=30))
+
+
+def test_a_bar_behind_the_last_closed_session_is_refused(panel: Panel):
+    """The gap a four-day window cannot see.
+
+    Counted in days, "yesterday's bar" is one day old whether today is a
+    holiday — correct — or the vendor simply had not published when the cycle
+    ran — a day-old signal traded at today's prices. Only the second is wrong,
+    and the coarse check accepts both.
+
+    Concretely: the timers are pinned to UTC and the US close is not. On EST
+    the close lands at 21:00 UTC, and the refresh used to run at 21:40, which
+    is probably too early for a complete session. This is the check that
+    refuses rather than trades on it.
+    """
+    last = panel.index[-1].to_pydatetime()
+
+    # A session closed after our newest bar: the store is behind the market.
+    with pytest.raises(SystemExit, match=r"behind the market"):
+        check_freshness(
+            panel, now=last + timedelta(days=1), session=(last + timedelta(days=1)).date()
+        )
+
+
+def test_a_bar_from_the_last_closed_session_is_current(panel: Panel):
+    """A holiday is not staleness. The bar *is* the most recent session."""
+    last = panel.index[-1].to_pydatetime()
+
+    # Three days later with no session since: a long weekend, and fine.
+    check_freshness(panel, now=last + timedelta(days=3), session=last.date())
+
+
+def test_without_a_venue_calendar_the_day_window_still_applies(panel: Panel):
+    """The paper broker cannot answer, and must not therefore be unguarded."""
+    last = panel.index[-1].to_pydatetime()
+
+    check_freshness(panel, now=last + timedelta(days=1), session=None)
+    with pytest.raises(SystemExit, match="stale"):
+        check_freshness(panel, now=last + timedelta(days=30), session=None)
+
+
+def test_a_broker_that_cannot_say_leaves_the_check_on_days():
+    """Probed, not required — the same shape as `asset()`."""
+
+    class Mute:
+        pass
+
+    class Angry:
+        def last_closed_session(self, *, now):
+            raise RuntimeError("venue calendar unavailable")
+
+    now = datetime(2026, 7, 31, tzinfo=UTC)
+    assert last_closed_session(Mute(), now=now) is None  # type: ignore[arg-type]
+    assert last_closed_session(Angry(), now=now) is None  # type: ignore[arg-type]
 
 
 def test_strategy_and_targets_are_alternatives(tmp_path: Path):
