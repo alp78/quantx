@@ -23,6 +23,7 @@ import sqlite3
 from bisect import bisect_left
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import blake2b
@@ -34,7 +35,17 @@ from quant.execution.state import OrderRecord, OrderState
 from quant.strategies.targets import PositionState
 from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, OrderType, Symbol
 
-__all__ = ["OrderJournal"]
+__all__ = ["Halt", "OrderJournal"]
+
+
+@dataclass(frozen=True, slots=True)
+class Halt:
+    """A flatten that fired and has not been cleared."""
+
+    halted_at: datetime
+    cycle_id: str
+    reason: str
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
@@ -51,7 +62,12 @@ CREATE TABLE IF NOT EXISTS orders (
     avg_fill_price  TEXT,
     reason          TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    -- Which broker holds this order. Reconciliation asks one broker whether it
+    -- has each order and rewrites the ones it does not recognise; without this
+    -- column, asking the wrong broker rewrote live orders as never-sent. See
+    -- OrderRecord.venue.
+    venue           TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS orders_state ON orders (state);
 CREATE INDEX IF NOT EXISTS orders_cycle ON orders (cycle_id);
@@ -95,6 +111,32 @@ CREATE TABLE IF NOT EXISTS baseline (
     accepted_at TEXT NOT NULL
 );
 
+-- Where the drawdown peak is measured from.
+--
+-- Clearing a halt has to move the peak, or the switch re-trips on the next
+-- cycle and the halt was never really cleared. Deleting equity rows would do
+-- it and would also destroy the record the dashboard draws, so the epoch moves
+-- instead and the history stays.
+CREATE TABLE IF NOT EXISTS peak_epoch (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    since TEXT NOT NULL
+);
+
+-- A flatten that has fired and not been cleared by a human.
+--
+-- Without this the kill switch is a one-way door. FLATTEN sells the book, so
+-- equity becomes cash at roughly (1 - flatten_at) of peak; peak never falls and
+-- cash never rises, so the drawdown stays above the threshold and every later
+-- cycle flattens an empty book, places nothing, and exits 0. The system stops
+-- trading permanently and reports success while doing it.
+CREATE TABLE IF NOT EXISTS halts (
+    halted_at  TEXT PRIMARY KEY,
+    cycle_id   TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    cleared_at TEXT,
+    note       TEXT NOT NULL DEFAULT ''
+);
+
 -- Per-position stop state. The venue knows the quantity and the average price;
 -- it does not know the high-water mark a trailing stop is measured from, and
 -- that number cannot be recomputed from today's price. A process that restarts
@@ -110,6 +152,23 @@ CREATE TABLE IF NOT EXISTS positions (
     updated_at  TEXT NOT NULL
 );
 """
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring an existing journal up to the current schema.
+
+    ``CREATE TABLE IF NOT EXISTS`` does nothing to a table that already exists,
+    so a column added to ``_SCHEMA`` never reaches a journal written by an
+    earlier version — and the journal in production is precisely the one that
+    must not be recreated.
+
+    Additive only, and each step is guarded by what is already there, so
+    running it on an up-to-date journal is a no-op.
+    """
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}
+    if "venue" not in columns:
+        conn.execute("ALTER TABLE orders ADD COLUMN venue TEXT NOT NULL DEFAULT ''")
+        logger.info("journal migrated: orders.venue added")
 
 
 def _bar_time(calendar: Sequence[datetime], bar: int) -> datetime:
@@ -137,6 +196,7 @@ class OrderJournal:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            _migrate(conn)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -172,13 +232,16 @@ class OrderJournal:
 
     # -- writing ----------------------------------------------------------
 
-    def record_intent(self, order: Order, cycle_id: str, *, reason: str = "") -> OrderRecord:
+    def record_intent(
+        self, order: Order, cycle_id: str, *, venue: str, reason: str = ""
+    ) -> OrderRecord:
         """Write the intent to disk **before** the order is sent.
 
         Returns the existing row unchanged if this ``client_order_id`` has been
         seen, which is what makes a replayed cycle a no-op rather than a second
         order. Terms are compared: reusing an id for a different order is a bug
-        in id derivation and must be loud.
+        in id derivation and must be loud. ``venue`` is part of the terms — the
+        same id against a different broker is a different order.
         """
         existing = self.get(order.client_order_id)
         if existing is not None:
@@ -192,6 +255,12 @@ class OrderJournal:
                     f"{existing.side} {existing.quantity} {existing.symbol}, "
                     f"now asked for {order.side} {order.quantity} {order.symbol}"
                 )
+            if existing.venue and existing.venue != venue:
+                raise ValueError(
+                    f"{order.client_order_id} already journalled against "
+                    f"{existing.venue}, now asked for {venue}. The same id at two "
+                    "venues is two orders, not a replay."
+                )
             logger.debug("intent {} already journalled, replaying", order.client_order_id)
             return existing
 
@@ -199,8 +268,8 @@ class OrderJournal:
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO orders (client_order_id, cycle_id, symbol, side, quantity, "
-                "order_type, limit_price, state, reason, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "order_type, limit_price, state, reason, created_at, updated_at, venue) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     str(order.client_order_id),
                     cycle_id,
@@ -213,11 +282,25 @@ class OrderJournal:
                     reason,
                     now.isoformat(),
                     now.isoformat(),
+                    venue,
                 ),
             )
         record = self.get(order.client_order_id)
         assert record is not None
         return record
+
+    def adopt_venue(self, client_order_id: ClientOrderId, venue: str) -> None:
+        """Claim a row that predates the ``venue`` column.
+
+        Only ever fills a blank. A row that already names a venue is never
+        reassigned here — that case is a mismatch, and it belongs to whoever is
+        reconciling, not to the journal.
+        """
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE orders SET venue = ? WHERE client_order_id = ? AND venue = ''",
+                (venue, str(client_order_id)),
+            )
 
     def update(
         self,
@@ -394,6 +477,30 @@ class OrderJournal:
         ):
             return [self._to_record(r) for r in cursor.fetchall()]
 
+    def working_quantity(self) -> dict[Symbol, Decimal]:
+        """Signed quantity already working at the venue, per symbol.
+
+        Position sizing compares a target against what the venue *holds*, which
+        silently ignores what it is already being asked to buy. A daily-bar
+        system submits after the close, so overnight — and across a whole
+        weekend — the orders are live and the positions are still zero. The next
+        cycle then derives a fresh ``client_order_id`` from its own cycle id,
+        sees a flat account, and sends the entire book a second time.
+
+        ``INTENT`` is excluded: reconciliation has confirmed those absent at the
+        venue, so they are not working. ``UNKNOWN`` is included, because it may
+        be working and sending more on the assumption that it is not is the
+        expensive way to find out.
+        """
+        live = {OrderState.SUBMITTED, OrderState.PARTIAL, OrderState.UNKNOWN}
+        working: dict[Symbol, Decimal] = {}
+        for record in self.unresolved():
+            if record.state not in live:
+                continue
+            signed = record.remaining * record.side.sign
+            working[record.symbol] = working.get(record.symbol, Decimal(0)) + signed
+        return {symbol: quantity for symbol, quantity in working.items() if quantity != 0}
+
     def net_quantity(self) -> dict[Symbol, Decimal]:
         """Signed quantity per symbol implied by every fill on record."""
         net: dict[Symbol, Decimal] = {}
@@ -425,20 +532,49 @@ class OrderJournal:
             )
 
     def peak_equity(self, *, at_least: Decimal | None = None) -> Decimal | None:
-        """Highest equity ever recorded, which is what drawdown is measured from.
+        """Highest equity recorded since the peak epoch.
 
         Returns ``None`` on an empty history so a caller can tell "no peak yet"
         from "peak of zero". ``at_least`` folds in a value not yet written,
         which is how the current cycle's equity participates in its own peak.
         """
-        with (
-            self._connect() as conn,
-            closing(conn.execute("SELECT equity FROM equity")) as cursor,
-        ):
-            values = [Decimal(row["equity"]) for row in cursor.fetchall()]
+        with self._connect() as conn:
+            epoch = self._peak_epoch(conn)
+            sql = "SELECT equity FROM equity"
+            args: tuple[str, ...] = ()
+            if epoch is not None:
+                sql += " WHERE observed_at >= ?"
+                args = (epoch.isoformat(),)
+            with closing(conn.execute(sql, args)) as cursor:
+                values = [Decimal(row["equity"]) for row in cursor.fetchall()]
         if at_least is not None:
             values.append(at_least)
         return max(values) if values else None
+
+    @staticmethod
+    def _peak_epoch(conn: sqlite3.Connection) -> datetime | None:
+        with closing(conn.execute("SELECT since FROM peak_epoch WHERE id = 1")) as cursor:
+            row = cursor.fetchone()
+        return None if row is None else datetime.fromisoformat(row["since"])
+
+    def reset_peak(self, equity: Decimal) -> None:
+        """Measure drawdown from here on, starting at ``equity``.
+
+        The equity history is left intact — only the window the peak is taken
+        over moves. Called when a halt is released and nowhere else: moving the
+        peak is how a system that has already lost money is allowed to keep
+        trading, so it is exactly as consequential as clearing the halt itself.
+        """
+        now = datetime.now(UTC)
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO equity (observed_at, equity) VALUES (?,?)",
+                (now.isoformat(), str(equity)),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO peak_epoch (id, since) VALUES (1, ?)", (now.isoformat(),)
+            )
+        logger.warning("drawdown peak reset to {} as of {}", equity, now.isoformat())
 
     def equity_history(self) -> list[tuple[datetime, Decimal]]:
         with (
@@ -476,6 +612,59 @@ class OrderJournal:
             closing(conn.execute("SELECT symbol, quantity FROM baseline")) as cursor,
         ):
             return {Symbol(r["symbol"]): Decimal(r["quantity"]) for r in cursor.fetchall()}
+
+    # -- halts ------------------------------------------------------------
+
+    def record_halt(self, cycle_id: str, reason: str) -> bool:
+        """Latch a flatten. False if one was already latched.
+
+        Called the first time the switch reaches FLATTEN, so that "the system
+        stopped itself" is a fact on disk rather than an inference from an
+        empty book.
+        """
+        if self.active_halt() is not None:
+            return False
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO halts (halted_at, cycle_id, reason) VALUES (?,?,?)",
+                (datetime.now(UTC).isoformat(), cycle_id, reason),
+            )
+        return True
+
+    def active_halt(self) -> Halt | None:
+        with (
+            self._connect() as conn,
+            closing(
+                conn.execute(
+                    "SELECT halted_at, cycle_id, reason FROM halts "
+                    "WHERE cleared_at IS NULL ORDER BY halted_at DESC LIMIT 1"
+                )
+            ) as cursor,
+        ):
+            row = cursor.fetchone()
+        return (
+            None
+            if row is None
+            else Halt(
+                halted_at=datetime.fromisoformat(row["halted_at"]),
+                cycle_id=row["cycle_id"],
+                reason=row["reason"],
+            )
+        )
+
+    def clear_halt(self, note: str) -> bool:
+        """Release the latch. Requires a note; deliberately not automatic.
+
+        Nothing in the trading path calls this. A halt means a pre-committed
+        risk limit was breached, and the decision to start again is the one
+        decision that must not be made by the thing that was stopped.
+        """
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE halts SET cleared_at = ?, note = ? WHERE cleared_at IS NULL",
+                (datetime.now(UTC).isoformat(), note),
+            )
+            return cursor.rowcount > 0
 
     # -- position state ---------------------------------------------------
 
@@ -599,4 +788,5 @@ class OrderJournal:
             reason=row["reason"],
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
+            venue=row["venue"],
         )

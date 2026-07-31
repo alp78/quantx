@@ -19,13 +19,13 @@ from quant.execution.cycle import TradingCycle, target_to_orders
 from quant.execution.ids import client_order_id
 from quant.execution.journal import OrderJournal
 from quant.execution.paper import PaperBroker
-from quant.execution.reconcile import reconcile
+from quant.execution.reconcile import VenueMismatchError, reconcile
 from quant.execution.state import OrderState
 from quant.notify.telegram import TelegramNotifier, format_digest
 from quant.risk.kill_switch import KillSwitch, TradingState
 from quant.run_cycle import load_targets, main
 from quant.strategies.targets import PositionState
-from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Symbol
+from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Position, Symbol
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -52,6 +52,79 @@ def an_order(symbol: str = "AAA", side: OrderSide = OrderSide.BUY, quantity: str
     )
 
 
+class RestingBroker:
+    """A venue that acknowledges an order and fills it later, on request.
+
+    The paper broker fills inside ``submit``, so it cannot express the state a
+    daily-bar system is in for eighteen hours out of every twenty-four: order
+    accepted, nothing filled, no position. Every defect around resting orders
+    hides in that gap, so the tests for them need a venue that has one.
+    """
+
+    def __init__(self, cash: Decimal = Decimal("100000")) -> None:
+        self._cash = cash
+        self._positions: dict[Symbol, Position] = {}
+        self._resting: dict[ClientOrderId, tuple[Order, OrderId]] = {}
+        self._fills: list[Fill] = []
+        self.cancelled: list[OrderId] = []
+        self._seq = 0
+
+    name = "resting"
+
+    def get_positions(self) -> dict[Symbol, Position]:
+        return dict(self._positions)
+
+    def get_cash(self) -> Decimal:
+        return self._cash
+
+    def get_equity(self) -> Decimal:
+        return self._cash + sum(
+            (p.quantity * Decimal(100) for p in self._positions.values()), Decimal(0)
+        )
+
+    def get_fills(self, since: datetime) -> list[Fill]:
+        return [f for f in self._fills if f.timestamp >= since]
+
+    def get_order_id(self, client_order_id: ClientOrderId) -> OrderId | None:
+        entry = self._resting.get(client_order_id)
+        return None if entry is None else entry[1]
+
+    def submit(self, order: Order) -> OrderId:
+        self._seq += 1
+        order_id = OrderId(f"rest-{self._seq:04d}")
+        self._resting[order.client_order_id] = (order, order_id)
+        return order_id
+
+    def cancel(self, order_id: OrderId) -> None:
+        self.cancelled.append(order_id)
+
+    def settle(self, price: Decimal = Decimal(100)) -> None:
+        """Fill everything resting, as the next open would."""
+        for order, order_id in self._resting.values():
+            signed = order.quantity * order.side.sign
+            held = self._positions.get(order.symbol)
+            quantity = (held.quantity if held else Decimal(0)) + signed
+            self._cash -= signed * price
+            if quantity == 0:
+                self._positions.pop(order.symbol, None)
+            else:
+                self._positions[order.symbol] = Position(
+                    symbol=order.symbol, quantity=quantity, avg_price=price
+                )
+            self._fills.append(
+                Fill(
+                    order_id=order_id,
+                    client_order_id=order.client_order_id,
+                    symbol=order.symbol,
+                    side=order.side,
+                    quantity=order.quantity,
+                    price=price,
+                    fee=Decimal(0),
+                    timestamp=datetime.now(UTC),
+                )
+            )
+
+
 def cycle_for(journal: OrderJournal, broker: PaperBroker, **kw: object) -> TradingCycle:
     return TradingCycle(
         journal=journal,
@@ -67,7 +140,7 @@ def cycle_for(journal: OrderJournal, broker: PaperBroker, **kw: object) -> Tradi
 
 def test_intent_round_trips(journal: OrderJournal):
     order = an_order()
-    journal.record_intent(order, "C1", reason="because")
+    journal.record_intent(order, "C1", venue="paper", reason="because")
     stored = journal.get(order.client_order_id)
     assert stored is not None
     assert stored.state is OrderState.INTENT
@@ -78,17 +151,17 @@ def test_intent_round_trips(journal: OrderJournal):
 def test_recording_the_same_intent_twice_is_a_no_op(journal: OrderJournal):
     """What makes a replayed cycle harmless."""
     order = an_order()
-    first = journal.record_intent(order, "C1")
-    second = journal.record_intent(order, "C1")
+    first = journal.record_intent(order, "C1", venue="paper")
+    second = journal.record_intent(order, "C1", venue="paper")
     assert first.created_at == second.created_at
     assert len(journal.unresolved()) == 1
 
 
 def test_reusing_an_id_for_different_terms_is_loud(journal: OrderJournal):
     """Silent acceptance here would mean the idempotency key means nothing."""
-    journal.record_intent(an_order(quantity="10"), "C1")
+    journal.record_intent(an_order(quantity="10"), "C1", venue="paper")
     with pytest.raises(ValueError, match="already journalled"):
-        journal.record_intent(an_order(quantity="99"), "C1")
+        journal.record_intent(an_order(quantity="99"), "C1", venue="paper")
 
 
 def test_only_non_terminal_orders_need_reconciling(journal: OrderJournal):
@@ -98,7 +171,7 @@ def test_only_non_terminal_orders_need_reconciling(journal: OrderJournal):
         ("CCC", OrderState.SUBMITTED),
     ):
         order = an_order(symbol)
-        journal.record_intent(order, "C1")
+        journal.record_intent(order, "C1", venue="paper")
         journal.update(order.client_order_id, state)
 
     assert [r.symbol for r in journal.unresolved()] == [Symbol("CCC")]
@@ -108,7 +181,7 @@ def test_a_fill_is_applied_once_however_often_it_is_seen(journal: OrderJournal):
     """The bug the recovery gate found: venues re-report fills every query, and
     incrementing on each one drove filled quantity past the ordered quantity."""
     order = an_order(quantity="10")
-    journal.record_intent(order, "C1")
+    journal.record_intent(order, "C1", venue="paper")
     journal.update(order.client_order_id, OrderState.SUBMITTED)
 
     fill = Fill(
@@ -134,7 +207,7 @@ def test_a_fill_is_applied_once_however_often_it_is_seen(journal: OrderJournal):
 
 def test_partial_fills_accumulate_to_a_weighted_average(journal: OrderJournal):
     order = an_order(quantity="10")
-    journal.record_intent(order, "C1")
+    journal.record_intent(order, "C1", venue="paper")
     for k, (quantity, price) in enumerate([("4", "100"), ("6", "110")]):
         journal.record_fill(
             Fill(
@@ -157,7 +230,7 @@ def test_partial_fills_accumulate_to_a_weighted_average(journal: OrderJournal):
 
 def test_a_partial_fill_stays_partial(journal: OrderJournal):
     order = an_order(quantity="10")
-    journal.record_intent(order, "C1")
+    journal.record_intent(order, "C1", venue="paper")
     journal.record_fill(
         Fill(
             order_id=OrderId("x1"),
@@ -198,7 +271,7 @@ def test_a_fill_for_an_unknown_order_is_rejected(journal: OrderJournal):
 def test_an_intent_the_venue_never_saw_is_marked_never_sent(
     journal: OrderJournal, broker: PaperBroker
 ):
-    journal.record_intent(an_order(), "C1")
+    journal.record_intent(an_order(), "C1", venue="paper")
     report = reconcile(journal, broker)
     assert len(report.never_sent) == 1
     assert not report.adopted
@@ -207,7 +280,7 @@ def test_an_intent_the_venue_never_saw_is_marked_never_sent(
 def test_an_intent_the_venue_did_take_is_adopted(journal: OrderJournal, broker: PaperBroker):
     """The expensive case: the order exists and this process did not know."""
     order = an_order()
-    journal.record_intent(order, "C1")
+    journal.record_intent(order, "C1", venue="paper")
     broker.submit(order)  # the venue has it; the journal still says INTENT
 
     report = reconcile(journal, broker)
@@ -223,12 +296,48 @@ def test_an_old_intent_is_cancelled_rather_than_left_to_fire_late(
     journal: OrderJournal, broker: PaperBroker
 ):
     """A signal from two days ago is not a reason to trade today."""
-    journal.record_intent(an_order(), "C1")
+    journal.record_intent(an_order(), "C1", venue="paper")
     later = datetime.now(UTC) + timedelta(days=3)
 
     report = reconcile(journal, broker, now=later)
     assert len(report.stale) == 1
     assert not report.ok, "a stale intent must not report as clean"
+
+
+def test_reconciling_against_the_wrong_venue_is_refused(journal: OrderJournal, broker: PaperBroker):
+    """The one that cost ten live orders.
+
+    ``scripts/status.py`` defaults to the paper broker, opens the shared
+    journal, and calls ``reconcile``, which writes. Pointed at a journal full of
+    live Alpaca orders it asked the paper broker about each one, got "no", and
+    rewrote all ten from SUBMITTED to INTENT as "confirmed absent at the venue".
+    Left thirty-six hours they would have gone stale and been placed again —
+    duplicating positions the venue already held.
+    """
+    order = an_order()
+    journal.record_intent(order, "C1", venue="alpaca-paper")
+    journal.update(order.client_order_id, OrderState.SUBMITTED, broker_order_id=OrderId("v-1"))
+
+    with pytest.raises(VenueMismatchError, match="alpaca-paper"):
+        reconcile(journal, broker)  # broker.name == "paper"
+
+    stored = journal.get(order.client_order_id)
+    assert stored is not None
+    assert stored.state is OrderState.SUBMITTED, "the live order must be untouched"
+
+
+def test_a_row_written_before_venues_were_recorded_is_adopted(
+    journal: OrderJournal, broker: PaperBroker
+):
+    """Migration must not make an existing journal unopenable."""
+    order = an_order()
+    journal.record_intent(order, "C1", venue="")
+
+    reconcile(journal, broker)
+
+    stored = journal.get(order.client_order_id)
+    assert stored is not None
+    assert stored.venue == "paper"
 
 
 def test_position_drift_is_reported_not_corrected(journal: OrderJournal, broker: PaperBroker):
@@ -321,6 +430,86 @@ def test_flatten_closes_everything_regardless_of_the_target(
         peak_equity=broker.get_equity() * Decimal(10),
     )
     assert Symbol("AAA") not in broker.get_positions()
+
+
+def test_flatten_pulls_resting_orders_instead_of_leaving_them_to_fill(journal: OrderJournal):
+    """``cycle.py`` promised this in its docstring and never did it.
+
+    "A flatten decision has to be able to cancel entries wholesale" — but
+    ``Broker.cancel`` was called from nowhere, and FLATTEN only zeroed the
+    targets of positions the venue already showed. A daily-bar system submits
+    after the close, so for eighteen hours a day the entire book is resting
+    orders and no positions at all: the switch would sell nothing, cancel
+    nothing, and the buys would fill at the next open into an account it had
+    just ordered closed.
+    """
+    venue = RestingBroker()
+    cycle = TradingCycle(
+        journal=journal,
+        broker=venue,  # type: ignore[arg-type]
+        kill_switch=KillSwitch(reduce_at=0.50, halt_entries_at=0.60, flatten_at=0.70),
+        system="sys",
+    )
+    first = cycle.run("C1", {Symbol("AAA"): Decimal(10)})
+    assert first.submitted
+    assert not venue.get_positions(), "resting, not filled"
+
+    # Now the drawdown trips while those orders are still unfilled.
+    cycle.kill_switch = KillSwitch(reduce_at=0.01, halt_entries_at=0.02, flatten_at=0.03)
+    report = cycle.run("C2", {}, peak_equity=venue.get_equity() * Decimal(10))
+
+    assert venue.cancelled == [OrderId("rest-0001")], "the resting buy was left to fill"
+    assert report.cancelled, "the cancellation should be reported"
+    stored = journal.get(first.submitted[0])
+    assert stored is not None
+    assert stored.state is OrderState.CANCELLED
+
+
+def test_a_flatten_stays_latched_until_a_human_clears_it(journal: OrderJournal):
+    """The kill switch was a one-way door with no key.
+
+    Flattening turns the book into cash at about ``1 - flatten_at`` of peak.
+    Cash does not recover and the peak does not fall, so the drawdown is frozen
+    above the threshold: every later cycle flattens an empty book, trades
+    nothing, and exits 0. Stopped permanently, reporting success.
+    """
+    venue = RestingBroker()
+    tight = KillSwitch(reduce_at=0.01, halt_entries_at=0.02, flatten_at=0.03)
+    cycle = TradingCycle(
+        journal=journal,
+        broker=venue,  # type: ignore[arg-type]
+        kill_switch=tight,
+        system="sys",
+    )
+
+    tripped = cycle.run("C1", {}, peak_equity=venue.get_equity() * Decimal(10))
+    assert tripped.kill_switch.state is TradingState.FLATTEN
+    assert journal.active_halt() is not None
+
+    # Equity is fine again, but the halt is what governs now.
+    later = cycle.run("C2", {Symbol("AAA"): Decimal(10)})
+    assert later.halted, "a cleared drawdown must not silently un-halt the system"
+    assert not later.submitted, "a halted system must not open a position"
+    assert not later.ok, "a halted cycle that exits 0 is the bug being fixed"
+
+    journal.reset_peak(venue.get_equity())
+    assert journal.clear_halt("reviewed: normal losing streak")
+    assert journal.active_halt() is None
+
+    resumed = cycle.run("C3", {Symbol("AAA"): Decimal(10)})
+    assert resumed.submitted, "the system must be able to trade again"
+    assert resumed.ok
+
+
+def test_clearing_a_halt_without_moving_the_peak_would_re_trip(journal: OrderJournal):
+    """Which is why rearm.py does both, and why reset_peak exists at all."""
+    venue = RestingBroker()
+    journal.record_equity(venue.get_equity() * Decimal(10))  # the old peak
+
+    assert journal.peak_equity() == venue.get_equity() * Decimal(10)
+    journal.reset_peak(venue.get_equity())
+    assert journal.peak_equity() == venue.get_equity()
+    assert len(journal.equity_history()) == 2, "history is kept, only the window moves"
 
 
 def test_every_decision_is_recorded_including_the_ones_that_did_not_fire(
@@ -575,6 +764,82 @@ def test_fills_from_a_previous_day_are_still_collected(journal: OrderJournal, br
     assert record.state is OrderState.FILLED
 
 
+def test_a_second_cycle_does_not_re_order_what_is_already_working(journal: OrderJournal):
+    """Sizing compared targets against holdings and ignored orders in flight.
+
+    A daily-bar system submits after the close, so the book is resting until
+    the next open — over a weekend, three days. The next cycle derives new
+    ``client_order_id``s from its own cycle id, so the per-order replay guard
+    never sees them: it finds a flat account and sends the whole book again,
+    arriving at double the intended size on every position.
+    """
+    venue = RestingBroker()
+    cycle = TradingCycle(
+        journal=journal,
+        broker=venue,  # type: ignore[arg-type]
+        kill_switch=KillSwitch(),
+        system="sys",
+    )
+
+    first = cycle.run("C1", {Symbol("AAA"): Decimal(10)})
+    assert len(first.submitted) == 1
+
+    # Friday's orders are still resting; Saturday's cycle wants the same book.
+    second = cycle.run("C2", {Symbol("AAA"): Decimal(10)})
+    assert not second.submitted, "the position was ordered twice"
+
+    venue.settle()
+    assert venue.get_positions()[Symbol("AAA")].quantity == Decimal(10)
+
+
+def test_a_target_above_what_is_working_orders_only_the_difference(journal: OrderJournal):
+    """Not a blanket suppression: the remaining size is still wanted."""
+    venue = RestingBroker()
+    cycle = TradingCycle(
+        journal=journal,
+        broker=venue,  # type: ignore[arg-type]
+        kill_switch=KillSwitch(),
+        system="sys",
+    )
+    cycle.run("C1", {Symbol("AAA"): Decimal(10)})
+    report = cycle.run("C2", {Symbol("AAA"): Decimal(15)})
+
+    assert len(report.submitted) == 1
+    record = journal.get(report.submitted[0])
+    assert record is not None
+    assert record.quantity == Decimal(5)
+
+
+def test_a_cycle_after_an_overnight_fill_is_clean(journal: OrderJournal):
+    """Fills were collected at the *end* of the cycle, one cycle too late.
+
+    Submit after Thursday's close, fill at Friday's open, and Friday's cycle
+    reconciled a journal with no fills on record against a venue holding the
+    position — drift, ``ok`` false, exit code 1 and an errors digest on every
+    single day an order filled. Collecting fills is part of asking the venue
+    what is true, so it belongs before reconciliation, not after the cycle.
+    """
+    venue = RestingBroker()
+    cycle = TradingCycle(
+        journal=journal,
+        broker=venue,  # type: ignore[arg-type]
+        kill_switch=KillSwitch(),
+        system="sys",
+    )
+
+    first = cycle.run("C1", {Symbol("AAA"): Decimal(5)})
+    assert first.submitted, "the order should have been sent"
+    assert not venue.get_positions(), "a resting order is not a position yet"
+
+    venue.settle()  # the next open
+
+    second = cycle.run("C2", {Symbol("AAA"): Decimal(5)})
+    assert not second.reconciliation.drift, (
+        f"the fill was on the venue and in the journal: {second.reconciliation.drift}"
+    )
+    assert second.ok
+
+
 def test_an_accepted_baseline_clears_drift(journal: OrderJournal, broker: PaperBroker):
     """Drift used to be permanent: an unexplained position was reported every
     cycle forever, and after being closed it inverted and was reported forever
@@ -622,7 +887,7 @@ def test_a_stranded_fill_heals_on_the_next_report(journal: OrderJournal, tmp_pat
     id, so nothing else noticed either.
     """
     order = an_order(quantity="10")
-    journal.record_intent(order, "C1")
+    journal.record_intent(order, "C1", venue="paper")
     journal.update(order.client_order_id, OrderState.SUBMITTED, broker_order_id=OrderId("v1"))
 
     fill = Fill(

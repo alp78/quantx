@@ -43,7 +43,6 @@ from quant.execution.cycle import TradingCycle, target_to_orders
 from quant.execution.journal import OrderJournal
 from quant.execution.paper import PaperBroker
 from quant.execution.plan import Plan, SystemPlanner, rules_for
-from quant.execution.reconcile import reconcile
 from quant.notify.telegram import TelegramNotifier, format_digest
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioStrategy
@@ -63,6 +62,8 @@ __all__ = [
     "load_targets",
     "main",
     "plan_targets",
+    "reconcile_stop_state",
+    "save_stop_state",
     "scale_opening_targets",
     "venue_lot_size",
 ]
@@ -277,6 +278,111 @@ def check_decisions_survive(plan: Plan, orders: Sequence[object]) -> None:
     )
 
 
+def reconcile_stop_state(
+    journal: OrderJournal, broker: Broker, *, calendar: Sequence[datetime]
+) -> dict[Symbol, PositionState]:
+    """Recorded stop state, checked against what the venue actually holds.
+
+    The two can disagree in three ways, and they are not the same problem:
+
+    * **The venue holds something with no stop state.** Dangerous, and the only
+      one worth stopping for: the position is real, the money is at risk, and
+      nothing knows where its stop is. A manual trade or a restart against the
+      wrong journal does this.
+    * **Stop state with no position, but an order still live.** Entirely
+      normal. A daily-bar system submits after the close and the fill arrives at
+      the next open; between the two, state exists for a position that does not
+      yet. State is deliberately saved for these — losing it is how a trailing
+      stop silently resets to its initial level.
+    * **Stop state with no position, no live order, and no fills to explain
+      one.** The order was rejected or expired and never became a position. The
+      state is stale and is simply dropped.
+    * **Stop state with no position, but the journal's own fills say there
+      should be one.** The venue and the journal disagree about money. Refuse:
+      dropping the state here would let a bad or empty positions response look
+      like a flat account and re-enter the whole book on top of positions that
+      are really there.
+
+    Comparing the two sets for equality treated all four as fatal, so a single
+    unfilled order refused the whole cycle — every cycle, until someone
+    reconciled by hand. Which is the same shape as the bug that made saving
+    state for live orders necessary in the first place.
+    """
+    held = journal.positions(calendar=calendar)
+    venue = {s for s, p in broker.get_positions().items() if p.quantity != 0}
+    live = {record.symbol for record in journal.unresolved()}
+    filled = set(journal.net_quantity())
+
+    unmanaged = venue - set(held)
+    if unmanaged:
+        raise SystemExit(
+            f"the venue holds {sorted(map(str, unmanaged))} with no stop state on "
+            "record. Those positions are unmanaged — nothing knows where their "
+            "stops are. Reconcile by hand before trading (RUNBOOK section 4)."
+        )
+
+    vanished = (set(held) & filled) - venue
+    if vanished:
+        raise SystemExit(
+            f"the journal's fills say {sorted(map(str, vanished))} should be held "
+            "but the venue reports no position. Something closed them, or the "
+            "venue answered wrongly — and re-entering on top of positions that "
+            "are really there is the expensive way to find out which. Reconcile "
+            "by hand (RUNBOOK section 4)."
+        )
+
+    stale = set(held) - venue - live - filled
+    for symbol in sorted(stale, key=str):
+        logger.warning(
+            "dropping stop state for {}: no position at the venue, no live order, "
+            "and no fill on record. The entry was rejected or expired.",
+            symbol,
+        )
+        del held[symbol]
+
+    pending = set(held) - venue
+    if pending:
+        logger.info(
+            "{} position(s) still awaiting a fill: {}",
+            len(pending),
+            ", ".join(sorted(map(str, pending))),
+        )
+    return held
+
+
+def save_stop_state(
+    journal: OrderJournal,
+    broker: Broker,
+    planned: Mapping[Symbol, PositionState],
+    *,
+    calendar: Sequence[datetime],
+) -> None:
+    """Persist the stop state for everything the account is actually exposed to.
+
+    Written after the fills are in, not before: a *rejected* order must not
+    leave stop state behind for a position the venue never opened.
+
+    But "not filled yet" is not "rejected". Submitting outside market hours —
+    which is exactly when a daily-bar system runs — leaves every order accepted
+    and unfilled until the next open. Keying only on venue positions saved
+    nothing at all, and the next cycle then found nine venue positions against
+    an empty stop book and refused to trade. Observed on the first live
+    submission: nine orders, zero state.
+    """
+    held = {s for s, p in broker.get_positions().items() if p.quantity != 0}
+    live = {record.symbol for record in journal.unresolved()}
+    keep = held | live
+    journal.save_positions(
+        {s: state for s, state in planned.items() if s in keep}, calendar=calendar
+    )
+    logger.info(
+        "saved stop state for {} symbol(s) ({} held, {} order(s) still live)",
+        len(keep & set(planned)),
+        len(held),
+        len(live),
+    )
+
+
 def plan_targets(
     strategy: PortfolioStrategy,
     panel: Panel,
@@ -295,19 +401,7 @@ def plan_targets(
     """
     strategy.prepare(panel, benchmark)
     calendar = list(panel.index)
-    held = journal.positions(calendar=calendar)
-
-    # Position state and the venue must agree about *what* is held before the
-    # planner is allowed to reason about stops. They can disagree after a manual
-    # trade or a liquidation, and planning from a book the venue does not have
-    # would place orders against positions that are not there.
-    venue = {s for s, p in broker.get_positions().items() if p.quantity != 0}
-    if venue != set(held):
-        raise SystemExit(
-            f"stop state covers {sorted(map(str, held))} but the venue holds "
-            f"{sorted(map(str, venue))}. Reconcile by hand before trading "
-            "(RUNBOOK section 4)."
-        )
+    held = reconcile_stop_state(journal, broker, calendar=calendar)
 
     planner = SystemPlanner(
         strategy=strategy,
@@ -429,11 +523,35 @@ def main(argv: list[str] | None = None) -> int:
         lot_size=lot,
     )
 
-    targets = load_targets(args.targets)
+    # Reconcile before deciding anything, not just before submitting. The
+    # planner compares recorded stop state against venue positions, and until
+    # yesterday's fills are folded in, that comparison is against a book the
+    # journal does not know it owns — it refuses to trade, or plans on top of
+    # positions it thinks are absent.
+    reconciliation = cycle.observe()
+
+    # A latched flatten skips the strategy entirely. Planning first would run
+    # the whole system to build a book that is about to be discarded, and — the
+    # reason this matters — `plan_targets` can exit on a state mismatch, which
+    # would stop a halted account from being flattened at all.
+    halted = journal.active_halt()
+    if halted is not None:
+        logger.error(
+            "halted since {:%Y-%m-%d} ({}) — flattening only. Clear it with "
+            "scripts/rearm.py once you have decided to start again.",
+            halted.halted_at,
+            halted.reason,
+        )
+
+    # An empty book *is* the instruction while halted, and it is stated here so
+    # the dry run shows the same thing the real cycle would do. The cycle
+    # enforces this again for itself; a dry run that reported the targets file
+    # while the cycle liquidated would be the more dangerous kind of wrong.
+    targets = {} if halted is not None else load_targets(args.targets)
     plan: Plan | None = None
     planned_state: dict[Symbol, PositionState] | None = None
     calendar: list[datetime] = []
-    if args.strategy:
+    if args.strategy and halted is None:
         panel, benchmark = load_panel(
             BarStore(settings.parquet_dir), datetime(args.start, 1, 1, tzinfo=UTC)
         )
@@ -463,47 +581,32 @@ def main(argv: list[str] | None = None) -> int:
         targets = scale_opening_targets(targets, broker, switch, journal)
 
     if args.dry_run:
-        # Reconcile and decide, then stop before anything is journalled. Useful
-        # for "what would it do tonight", and safe because nothing is written.
-        report = reconcile(journal, broker)
-        held = {s: p.quantity for s, p in broker.get_positions().items()}
-        planned = target_to_orders(targets, held, lot_size=lot)
+        # Decide, then stop before anything is journalled. Useful for "what
+        # would it do tonight", and safe because nothing is written.
+        #
+        # Against what is *committed*, not merely held, or the dry run reports
+        # ten buys that the real cycle would not send because they are already
+        # working at the venue.
+        planned = target_to_orders(targets, cycle.committed(), lot_size=lot)
         if plan is not None:
             check_decisions_survive(plan, planned)
         for symbol, side, quantity in planned:
             logger.info("would {} {} {}", side.value, quantity, symbol)
-        logger.info("dry run: {} order(s), reconciliation {}", len(planned), report)
-        return 0 if report.ok else 1
+        logger.info("dry run: {} order(s), reconciliation {}", len(planned), reconciliation)
+        return 0 if reconciliation.ok and halted is None else 1
 
     if plan is not None:
-        held_now = {s: p.quantity for s, p in broker.get_positions().items()}
-        check_decisions_survive(plan, target_to_orders(targets, held_now, lot_size=lot))
+        check_decisions_survive(plan, target_to_orders(targets, cycle.committed(), lot_size=lot))
 
-    report = cycle.run(cycle_id, targets, peak_equity=args.peak_equity)
+    report = cycle.run(
+        cycle_id, targets, peak_equity=args.peak_equity, reconciliation=reconciliation
+    )
+    # Again after submitting: an order sent during market hours can fill at
+    # once, and the stop state saved below keys off what is held.
     cycle.collect_fills()
 
     if planned_state is not None:
-        # After the fills, not before: a *rejected* order must not leave stop
-        # state behind for a position the venue never opened.
-        #
-        # But "not filled yet" is not "rejected". Submitting outside market
-        # hours — which is exactly when a daily-bar system runs — leaves every
-        # order ACCEPTED and unfilled until the next open. Keying only on
-        # positions saved nothing at all, and the next cycle then found nine
-        # venue positions against an empty stop book and refused to trade.
-        # Observed on the first live submission; nine orders, zero state.
-        held_now = {s for s, p in broker.get_positions().items() if p.quantity != 0}
-        still_live = {record.symbol for record in journal.unresolved()}
-        keep = held_now | still_live
-        journal.save_positions(
-            {s: state for s, state in planned_state.items() if s in keep}, calendar=calendar
-        )
-        logger.info(
-            "saved stop state for {} symbol(s) ({} held, {} order(s) still live)",
-            len(keep & set(planned_state)),
-            len(held_now),
-            len(still_live),
-        )
+        save_stop_state(journal, broker, planned_state, calendar=calendar)
 
     token = settings.telegram_bot_token
     if token is not None and settings.telegram_chat_id:

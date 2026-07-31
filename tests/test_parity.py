@@ -30,7 +30,7 @@ divergences in the decisions themselves.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -42,14 +42,21 @@ from quant.execution.cycle import TradingCycle
 from quant.execution.journal import OrderJournal
 from quant.execution.paper import PaperBroker
 from quant.execution.plan import SystemPlanner, quotes_at, rules_for
+from quant.execution.state import OrderState
 from quant.research.panel import Panel
 from quant.research.portfolio import run_portfolio
 from quant.research.synthetic import random_walk_bars
 from quant.risk.kill_switch import KillSwitch
-from quant.run_cycle import TRADED_SYSTEM, build_parser, check_freshness, main, plan_targets
+from quant.run_cycle import (
+    TRADED_SYSTEM,
+    build_parser,
+    check_freshness,
+    main,
+    reconcile_stop_state,
+)
 from quant.strategies.bensdorp import atr_frame
 from quant.strategies.targets import PositionState, StopPolicy
-from quant.types import OrderSide, Symbol
+from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Symbol
 
 WARMUP = 60
 INITIAL_CASH = 100_000.0
@@ -414,33 +421,114 @@ def test_the_default_stop_policy_is_one_the_venue_can_honour():
     assert StopPolicy(args.stop_policy) is StopPolicy.EVALUATED
 
 
-def test_planning_refuses_when_stop_state_and_venue_disagree(panel: Panel, tmp_path: Path):
-    """Planning from a book the venue does not have would order against ghosts."""
-    strategy = TrendRanker()
-    journal = OrderJournal(tmp_path / "orders.sqlite")
+def _stop_state(panel: Panel, symbol: Symbol) -> PositionState:
+    entry = quotes_at(panel, WARMUP, [symbol])[symbol].close
+    return PositionState(
+        symbol=symbol,
+        units=10.0,
+        entry_price=entry,
+        entry_bar=WARMUP,
+        stop=entry * 0.5,
+        high_water=entry,
+    )
+
+
+def _priced_broker(panel: Panel) -> PaperBroker:
     broker = PaperBroker(cash=Decimal("100000"), fee_rate=Decimal(0), slippage_rate=Decimal(0))
     for symbol, quote in quotes_at(panel, panel.n_bars - 1, panel.symbols).items():
         if quote.close > 0:
             broker.set_price(symbol, Decimal(str(quote.close)))
+    return broker
 
+
+def test_planning_refuses_a_position_with_no_stop_state(panel: Panel, tmp_path: Path):
+    """The dangerous direction: real money, and nothing knows where its stop is."""
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    broker = _priced_broker(panel)
     symbol = panel.symbols[0]
-    entry = quotes_at(panel, WARMUP, [symbol])[symbol].close
-    journal.save_positions(
-        {
-            symbol: PositionState(
-                symbol=symbol,
-                units=10.0,
-                entry_price=entry,
-                entry_bar=WARMUP,
-                stop=entry * 0.5,
-                high_water=entry,
-            )
-        },
-        calendar=list(panel.index),
+    broker.submit(
+        Order(
+            symbol=symbol,
+            side=OrderSide.BUY,
+            quantity=Decimal(1),
+            client_order_id=ClientOrderId("manual-1"),
+        )
     )
 
-    # The journal thinks a position is open; the venue is flat.
-    with pytest.raises(SystemExit, match="venue holds"):
-        plan_targets(
-            strategy, panel, panel.close[symbol], journal, broker, stop_policy=StopPolicy.RESTING
+    with pytest.raises(SystemExit, match="no stop state"):
+        reconcile_stop_state(journal, broker, calendar=list(panel.index))
+
+
+def test_planning_refuses_when_a_filled_position_vanished(panel: Panel, tmp_path: Path):
+    """The journal's own fills say it is held and the venue says otherwise.
+
+    Dropping the state here would let one bad positions response look like a
+    flat account and re-enter the entire book on top of what is really there.
+    """
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    broker = _priced_broker(panel)
+    symbol = panel.symbols[0]
+    journal.save_positions({symbol: _stop_state(panel, symbol)}, calendar=list(panel.index))
+
+    order = Order(
+        symbol=symbol,
+        side=OrderSide.BUY,
+        quantity=Decimal(10),
+        client_order_id=ClientOrderId("q-1"),
+    )
+    journal.record_intent(order, "C1", venue="paper")
+    journal.update(order.client_order_id, OrderState.SUBMITTED, broker_order_id=OrderId("v-1"))
+    journal.record_fill(
+        Fill(
+            order_id=OrderId("v-1"),
+            client_order_id=order.client_order_id,
+            symbol=symbol,
+            side=OrderSide.BUY,
+            quantity=Decimal(10),
+            price=Decimal(50),
+            fee=Decimal(0),
+            timestamp=datetime.now(UTC),
         )
+    )
+
+    with pytest.raises(SystemExit, match="should be held"):
+        reconcile_stop_state(journal, broker, calendar=list(panel.index))
+
+
+def test_stop_state_for_an_order_that_never_filled_is_dropped(panel: Panel, tmp_path: Path):
+    """Not a fatal mismatch — an entry that was rejected or expired.
+
+    The strict equality check called this fatal, so one unfilled order out of
+    ten refused the whole cycle, every cycle, until someone reconciled by hand.
+    """
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    broker = _priced_broker(panel)
+    symbol = panel.symbols[0]
+    journal.save_positions({symbol: _stop_state(panel, symbol)}, calendar=list(panel.index))
+
+    held = reconcile_stop_state(journal, broker, calendar=list(panel.index))
+    assert held == {}
+
+
+def test_stop_state_for_a_resting_order_is_kept(panel: Panel, tmp_path: Path):
+    """The eighteen-hours-a-day case: submitted after the close, not yet filled.
+
+    Losing this state is how a trailing stop silently resets to its initial
+    level, so it is saved deliberately — and must not then read as a mismatch.
+    """
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    broker = _priced_broker(panel)
+    symbol = panel.symbols[0]
+    journal.save_positions({symbol: _stop_state(panel, symbol)}, calendar=list(panel.index))
+
+    order = Order(
+        symbol=symbol,
+        side=OrderSide.BUY,
+        quantity=Decimal(10),
+        client_order_id=ClientOrderId("q-1"),
+    )
+    journal.record_intent(order, "C1", venue="paper")
+    journal.update(order.client_order_id, OrderState.SUBMITTED, broker_order_id=OrderId("v-1"))
+
+    held = reconcile_stop_state(journal, broker, calendar=list(panel.index))
+    assert set(held) == {symbol}

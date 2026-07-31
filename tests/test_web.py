@@ -58,7 +58,7 @@ def a_journal(path: Path, *, outcome: str = "ok", state: OrderState = OrderState
     journal = OrderJournal(path)
     journal.start_cycle("20260730")
     order = an_order()
-    journal.record_intent(order, "20260730")
+    journal.record_intent(order, "20260730", venue="paper")
     journal.update(order.client_order_id, state=state, broker_order_id=OrderId("v-1"))
     journal.record_equity(Decimal("200.00"), at=NOW - timedelta(days=1))
     journal.end_cycle("20260730", outcome)

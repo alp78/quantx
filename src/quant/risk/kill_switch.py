@@ -62,9 +62,16 @@ class KillSwitchState:
 class KillSwitch:
     """Drawdown thresholds, as fractions of peak equity.
 
-    Defaults are illustrative. Set these in the Phase 0 objectives document
-    against the drawdown you will actually sit through — then halve it, because
-    the drawdown you tolerate on paper is not the one you tolerate live.
+    Set these against the drawdown you will actually sit through. The advice
+    that used to live here — pick a number and then halve it — is wrong for a
+    system whose own equity curve draws down more than the halved figure, and
+    that is the usual case: System 4 loses 20.8-25.9% at its worst, so a 10%
+    flatten fires on ordinary losing streaks. Measured over 1995-2019 it would
+    have fired eleven times and halted the account on 22% of all trading days.
+
+    A threshold below the strategy's own drawdown is not caution. It converts
+    every ordinary drawdown into a realised loss plus a manual restart, and the
+    restart resets the peak, so the loss is locked in on the way out.
     """
 
     reduce_at: float = 0.05

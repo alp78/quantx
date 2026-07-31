@@ -21,6 +21,7 @@ since dropped 20% must not be executed just because it was written down.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -32,7 +33,25 @@ from quant.execution.journal import OrderJournal
 from quant.execution.state import OrderRecord, OrderState
 from quant.types import ClientOrderId, Position, Symbol
 
-__all__ = ["STALE_INTENT_AGE", "ReconciliationReport", "reconcile"]
+__all__ = ["STALE_INTENT_AGE", "ReconciliationReport", "VenueMismatchError", "reconcile"]
+
+
+class VenueMismatchError(RuntimeError):
+    """The journal holds orders belonging to a broker other than this one.
+
+    Reconciliation's whole method is to ask the broker "do you have this
+    order?" and to treat "no" as proof it never landed. Asked of the *wrong*
+    broker, every answer is no, and the correct-looking conclusion is that
+    every live order was never sent — which is how ten resting Alpaca orders
+    got rewritten to ``INTENT`` by a status script defaulting to the paper
+    broker. Left alone for thirty-six hours they would then have been marked
+    stale and placed a second time.
+
+    Refusing is the only safe answer: the journal and the broker disagree about
+    what account is being managed, and no amount of asking this broker can
+    settle it.
+    """
+
 
 #: An intent older than this is not resubmitted automatically. A signal computed
 #: on Monday's close is not a reason to trade on Wednesday, and the most common
@@ -76,7 +95,16 @@ def reconcile(
     moment = now or datetime.now(UTC)
     report = ReconciliationReport()
 
-    for record in journal.unresolved():
+    unresolved = journal.unresolved()
+    _check_venue(unresolved, broker)
+
+    for record in unresolved:
+        # Rows written before the venue was recorded are claimed by the first
+        # broker to reconcile them. _check_venue has already established that
+        # no *other* venue is named here, so this cannot steal another
+        # account's order.
+        if not record.venue:
+            journal.adopt_venue(record.client_order_id, broker.name)
         _resolve(journal, broker, record, report, now=moment, stale_after=stale_after)
 
     _check_positions(journal, broker, report)
@@ -84,6 +112,23 @@ def reconcile(
     level = logger.info if report.ok else logger.warning
     level("reconciliation: {}", report)
     return report
+
+
+def _check_venue(records: Sequence[OrderRecord], broker: Broker) -> None:
+    """Refuse to reconcile someone else's orders.
+
+    Checked across the whole worklist before a single row is touched, because
+    the damage from getting this wrong is done by the first write.
+    """
+    foreign = sorted({r.venue for r in records if r.venue and r.venue != broker.name})
+    if not foreign:
+        return
+    raise VenueMismatchError(
+        f"journal holds unresolved orders from {', '.join(foreign)} but this is "
+        f"{broker.name!r}. Reconciling would mark them never-sent and, once stale, "
+        "place them again at the venue that already holds them. Point the tool at "
+        "the right venue, or use a different --state-dir."
+    )
 
 
 def _resolve(

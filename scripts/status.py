@@ -1,10 +1,24 @@
 """What the system thinks is true, and what the venue says.
 
-    .quant/bin/python scripts/status.py
+    .quant/bin/python scripts/status.py --venue alpaca
+    .quant/bin/python scripts/status.py --venue paper
 
 The first thing to run when something looks wrong, and the body of the daily
-digest. It reconciles read-only and prints both views side by side: anything the
-journal and the venue disagree about is the story.
+digest. It prints both views side by side: anything the journal and the venue
+disagree about is the story.
+
+**This is not read-only, and ``--venue`` must name the venue the journal was
+written against.** Reconciliation writes — that is its job — and its method is
+to ask the broker "do you have this order?" and treat "no" as proof the order
+never landed. Asked of the wrong broker every answer is no. This script used to
+hardcode the paper broker while opening the shared journal, and pointing it at a
+journal of live Alpaca orders rewrote all ten from SUBMITTED to INTENT as
+"confirmed absent at the venue". Thirty-six hours later they would have gone
+stale and been placed again, on top of positions the venue already held.
+
+The journal now records which venue each order went to and refuses the mismatch
+outright, so the failure is a loud error instead of silent corruption. The
+default is still ``paper``, so pass ``--venue`` deliberately.
 
 Exit code is non-zero when reconciliation is not clean, so a timer can page on
 it without parsing the output.
@@ -21,15 +35,22 @@ from loguru import logger
 
 from quant.config import settings
 from quant.execution.journal import OrderJournal
-from quant.execution.paper import PaperBroker
-from quant.execution.reconcile import reconcile
+from quant.execution.reconcile import VenueMismatchError, reconcile
 from quant.execution.state import OrderState
 from quant.risk.kill_switch import KillSwitch
+from quant.run_cycle import build_broker
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--venue", default="paper")
+    parser.add_argument(
+        "--venue",
+        choices=("paper", "alpaca"),
+        default="paper",
+        help="must match the venue the journal was written against. "
+        "Reconciliation writes, and it cannot tell 'this broker does not have "
+        "the order' from 'this is the wrong broker' without being told.",
+    )
     parser.add_argument(
         "--accept-drift",
         action="store_true",
@@ -47,11 +68,20 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    if args.venue != "paper":
-        raise SystemExit(f"venue {args.venue!r} is not wired up")
-
-    broker = PaperBroker(state_path=args.state_dir / "paper" / "broker.json")
+    broker = build_broker(args.venue, args.state_dir)
     journal = OrderJournal(args.state_dir / "orders.sqlite")
+
+    # Reconcile *before* printing. Printing first showed the pre-reconciliation
+    # journal — ten orders listed as "intent" that reconciliation adopted back
+    # to "submitted" two lines further down. The one tool you reach for when
+    # something is wrong must not show you a state that is already stale.
+    try:
+        report = reconcile(journal, broker)
+    except VenueMismatchError as exc:
+        # An operator pointing the tool at the wrong venue, which is a typo and
+        # not a crash. The traceback here would bury the one line that matters.
+        print(f"\n  REFUSED — {exc}\n")
+        return 1
 
     equity, cash = broker.get_equity(), broker.get_cash()
     positions = broker.get_positions()
@@ -82,18 +112,25 @@ def main() -> int:
         print(f"\n  cycles that never finished: {', '.join(unfinished)}")
 
     print("\n  reconciliation")
-    report = reconcile(journal, broker)
     print(f"    {report}")
     for symbol, (expected, actual) in report.drift.items():
         print(f"    DRIFT {symbol}: journal {expected}, venue {actual}")
     for key in report.stale:
         print(f"    STALE {key} — never reached the venue, needs a decision")
 
-    # Peak equity is not tracked across restarts yet; this reports the switch's
-    # verdict against *current* equity as peak, which is the optimistic reading.
-    # It is here to show the configured thresholds, not to substitute for them.
-    state = switch.evaluate(float(equity), float(max(equity, Decimal(1))))
+    # Against the *recorded* peak, which is the whole point of persisting it:
+    # taking current equity as the peak makes the drawdown identically zero and
+    # this line decorative. Observed once as a 72% drawdown reporting NORMAL.
+    peak = journal.peak_equity(at_least=equity) or max(equity, Decimal(1))
+    state = switch.evaluate(float(equity), float(peak))
     print(f"\n  kill switch: {state.state.name} ({state.reason})")
+
+    halt = journal.active_halt()
+    if halt is not None:
+        print(
+            f"    HALTED since {halt.halted_at:%Y-%m-%d %H:%M} UTC — {halt.reason}\n"
+            "    Nothing will trade until scripts/rearm.py clears it."
+        )
     print(f"{'=' * 60}\n")
 
     terminal = sum(1 for r in journal.filled() if r.state is OrderState.FILLED)

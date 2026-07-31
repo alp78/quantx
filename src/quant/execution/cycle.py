@@ -75,16 +75,28 @@ class CycleReport:
     replayed: list[ClientOrderId] = field(default_factory=list)
     """Already journalled from an earlier run of this cycle — not re-sent."""
 
+    cancelled: list[ClientOrderId] = field(default_factory=list)
+    """Resting orders pulled at the venue, which only a flatten does."""
+
+    halted: str = ""
+    """Why this cycle traded nothing, when a latched flatten is the reason."""
+
     @property
     def ok(self) -> bool:
-        return not self.failed and self.reconciliation.ok
+        # A halt is deliberately *not* ok. It is a correct outcome, but a
+        # halted system that exits 0 is indistinguishable from a working one,
+        # and the whole failure being fixed here is a system that stops trading
+        # and reports success.
+        return not self.failed and self.reconciliation.ok and not self.halted
 
     def __str__(self) -> str:
         fired = sum(1 for d in self.decisions if d.fired)
+        halted = ", HALTED" if self.halted else ""
         return (
             f"cycle {self.cycle_id}: {len(self.decisions)} decisions, {fired} fired, "
             f"{len(self.submitted)} submitted, {len(self.replayed)} replayed, "
-            f"{len(self.failed)} failed, state={self.kill_switch.state.name}"
+            f"{len(self.cancelled)} cancelled, {len(self.failed)} failed, "
+            f"state={self.kill_switch.state.name}{halted}"
         )
 
 
@@ -125,14 +137,39 @@ class TradingCycle:
     system: str
     lot_size: Decimal = Decimal(1)
 
+    def observe(self) -> ReconciliationReport:
+        """Fold in fills, then make the journal agree with the venue.
+
+        Separate from :meth:`run` because the *decision* layer needs this to
+        have happened too: the planner compares recorded stop state against
+        venue positions, and doing that before yesterday's fills are on record
+        compares against a book the journal does not know it owns.
+
+        Fills first, because a fill is the venue telling us a position exists
+        and reconciliation's job is to compare the journal against exactly
+        that. Collected after the cycle instead, the sequence was: submit after
+        Thursday's close, fill at Friday's open, and Friday's cycle then
+        reconciled a journal with no fills on record against a venue holding
+        every position — drift on all ten, ``ok`` false, exit code 1 and an
+        errors digest, every single time an order filled.
+        """
+        self.collect_fills()
+        return reconcile(self.journal, self.broker)
+
     def run(
         self,
         cycle_id: str,
         targets: dict[Symbol, Decimal],
         *,
         peak_equity: Decimal | None = None,
+        reconciliation: ReconciliationReport | None = None,
     ) -> CycleReport:
-        """Reconcile, evaluate risk, and move the account toward ``targets``."""
+        """Reconcile, evaluate risk, and move the account toward ``targets``.
+
+        ``reconciliation`` accepts the result of an :meth:`observe` the caller
+        already did, so a cycle that had to reconcile before planning does not
+        ask the venue everything twice.
+        """
         logger.info("cycle {} starting for system {}", cycle_id, self.system)
         fresh = self.journal.start_cycle(cycle_id)
         if not fresh:
@@ -143,7 +180,8 @@ class TradingCycle:
             )
 
         # 1. The venue is authoritative. Establish that before anything else.
-        reconciliation = reconcile(self.journal, self.broker)
+        if reconciliation is None:
+            reconciliation = self.observe()
 
         # 2. Risk, once, before any order exists.
         #
@@ -166,9 +204,33 @@ class TradingCycle:
         )
         report = CycleReport(cycle_id=cycle_id, reconciliation=reconciliation, kill_switch=state)
 
-        if state.state is TradingState.FLATTEN:
+        # A flatten that already fired stays fired until a human clears it.
+        # Re-evaluating the switch instead would find the same drawdown every
+        # cycle — the book is cash, so equity cannot recover and the peak cannot
+        # fall — and would quietly flatten nothing, forever, exiting 0.
+        halt = self.journal.active_halt()
+        if halt is not None:
+            report.halted = (
+                f"halted since {halt.halted_at:%Y-%m-%d %H:%M} UTC on cycle "
+                f"{halt.cycle_id}: {halt.reason}"
+            )
+            logger.error(
+                "HALTED — {}. Nothing will be traded until this is cleared "
+                "(scripts/rearm.py). Positions are still managed.",
+                report.halted,
+            )
+
+        if state.state is TradingState.FLATTEN and self.journal.record_halt(cycle_id, state.reason):
+            logger.error("kill switch FLATTEN: {} — halting and closing everything", state.reason)
+
+        if state.state is TradingState.FLATTEN or report.halted:
+            # Resting orders were decided under conditions that no longer hold.
+            # Selling the book while leaving unfilled buys at the venue means
+            # they fill at the next open and re-open the very book the switch
+            # just ordered closed — and outside market hours, which is when this
+            # runs, *every* order is resting.
+            self._cancel_resting(report)
             targets = dict.fromkeys(self._held(), Decimal(0))
-            logger.error("kill switch FLATTEN: {} — closing everything", state.reason)
 
         self._decide(targets, state, report)
         self._place(cycle_id, report)
@@ -190,25 +252,75 @@ class TradingCycle:
     def _held(self) -> dict[Symbol, Decimal]:
         return {s: p.quantity for s, p in self.broker.get_positions().items()}
 
+    def committed(self) -> dict[Symbol, Decimal]:
+        """Positions held *plus* quantity already working at the venue.
+
+        This is what a target has to be compared against. Comparing against
+        holdings alone ignores the orders in flight, and this system spends
+        most of its life with orders in flight and no positions: it submits
+        after the close, so the book is resting until the next open, and across
+        a weekend that is three days. The next cycle derives new
+        ``client_order_id``s from its own cycle id, so the per-order replay
+        guard does not catch it — it sees a flat account and sends the whole
+        book again, arriving at double the intended size.
+        """
+        committed = self._held()
+        for symbol, quantity in self.journal.working_quantity().items():
+            committed[symbol] = committed.get(symbol, Decimal(0)) + quantity
+        return committed
+
+    def _cancel_resting(self, report: CycleReport) -> None:
+        """Pull every order still live at the venue.
+
+        A cancel that fails is logged and the order left ``SUBMITTED``: it may
+        still fill, and pretending otherwise would put the journal ahead of the
+        venue, which is the one direction it must never go.
+        """
+        for record in self.journal.unresolved():
+            if record.broker_order_id is None:
+                continue
+            try:
+                self.broker.cancel(record.broker_order_id)
+            except Exception as exc:
+                logger.error(
+                    "could not cancel {} at the venue: {}. It may still fill.",
+                    record.client_order_id,
+                    exc,
+                )
+                report.failed[record.client_order_id] = f"cancel failed: {exc}"
+                continue
+            self.journal.update(
+                record.client_order_id,
+                OrderState.CANCELLED,
+                reason="flatten: pulled by kill switch",
+            )
+            report.cancelled.append(record.client_order_id)
+            logger.warning(
+                "cancelled resting {} {} {}", record.side.value, record.quantity, record.symbol
+            )
+
     def _decide(
         self, targets: dict[Symbol, Decimal], state: KillSwitchState, report: CycleReport
     ) -> None:
         held = self._held()
-        for symbol, side, quantity in target_to_orders(targets, held, lot_size=self.lot_size):
-            opening = (side is OrderSide.BUY and held.get(symbol, Decimal(0)) >= 0) or (
-                side is OrderSide.SELL and held.get(symbol, Decimal(0)) <= 0
+        committed = self.committed()
+        for symbol, side, quantity in target_to_orders(targets, committed, lot_size=self.lot_size):
+            opening = (side is OrderSide.BUY and committed.get(symbol, Decimal(0)) >= 0) or (
+                side is OrderSide.SELL and committed.get(symbol, Decimal(0)) <= 0
             )
             skipped = ""
             if opening and not state.allows_new_entries:
                 skipped = f"kill switch {state.state.name}: {state.reason}"
 
+            working = committed.get(symbol, Decimal(0)) - held.get(symbol, Decimal(0))
             report.decisions.append(
                 Decision(
                     symbol=symbol,
                     side=side,
                     quantity=quantity,
                     reason=f"target {targets.get(symbol, Decimal(0))} vs held "
-                    f"{held.get(symbol, Decimal(0))}",
+                    f"{held.get(symbol, Decimal(0))}"
+                    + (f" plus {working} working" if working else ""),
                     skipped_because=skipped,
                 )
             )
@@ -255,7 +367,9 @@ class TradingCycle:
                 continue
 
             # ---- the survivable window: on disk before it is on the wire ----
-            self.journal.record_intent(order, cycle_id, reason=decision.reason)
+            self.journal.record_intent(
+                order, cycle_id, venue=self.broker.name, reason=decision.reason
+            )
             self._submit(order, report)
 
     def _submit(self, order: Order, report: CycleReport) -> None:

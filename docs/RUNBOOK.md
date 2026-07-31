@@ -51,8 +51,20 @@ start it again at the next tick.
 ## 2. Find out what happened
 
 ```bash
-.quant/bin/python scripts/status.py
+.quant/bin/python scripts/status.py --venue alpaca
 ```
+
+**Pass the venue the journal was actually written against.** `status.py`
+reconciles, and reconciliation *writes* — its method is to ask the broker "do
+you have this order?" and treat "no" as proof the order never landed. Asked of
+the wrong broker every answer is no. Run against the paper broker with live
+Alpaca orders in the journal, it rewrote all ten from `submitted` to `intent`;
+thirty-six hours later they would have been marked stale and placed a second
+time, on top of positions the venue already held.
+
+Every order now records its venue and reconciliation refuses the mismatch, so
+this is a loud `REFUSED —` line rather than silent corruption. The default is
+still `paper`, because that is the right default for a rehearsal.
 
 Or open the dashboard at <http://127.0.0.1:8000> — same journal, same facts,
 laid out for reading. It is **read-only and cannot place an order**, so nothing
@@ -151,9 +163,14 @@ unreachable; treat that as an outage (§5).
 
 ### The kill switch has tripped
 
-`status.py` prints the state. `FLATTEN` means the next cycle will close
-everything by itself — that is the design, not a fault. Do not restart it with
-wider thresholds to "let it recover". The threshold was set when you were calm.
+`status.py` prints the state. `FLATTEN` means the cycle closes everything and
+**cancels every resting order** — that is the design, not a fault. Cancelling
+matters as much as selling: this system submits after the close, so for most of
+the day the whole book is unfilled orders and nothing else. Selling positions
+while leaving those to fill would re-open the book at the next open.
+
+Do not restart it with wider thresholds to "let it recover". The threshold was
+set when you were calm.
 
 Drawdown is measured against the **peak equity recorded in the journal**, not
 against the session's starting equity, so it survives restarts. That is what
@@ -161,6 +178,29 @@ makes the switch able to fire at all — see §6 on why `state/` must not be
 deleted. If the journal is ever rebuilt, the peak resets to current equity and
 the switch is blind until a new peak is set; seed it deliberately with
 `--peak-equity` rather than letting it start from a drawdown.
+
+### Trading again after a flatten
+
+A flatten **latches**. Every later cycle reports `HALTED`, trades nothing, and
+exits non-zero until you clear it:
+
+```bash
+.quant/bin/python scripts/rearm.py                        # what happened
+.quant/bin/python scripts/rearm.py --clear "what you concluded"
+```
+
+The latch exists because without it the switch is a one-way door. Flattening
+turns the book into cash at roughly `1 - flatten_at` of peak; cash does not
+recover and the peak does not fall, so the drawdown is frozen above the
+threshold and every later cycle flattens an empty book, places nothing, and
+exits `0` — stopped permanently, and reporting success while doing it.
+
+**Clearing resets the drawdown peak to current equity**, and that is the
+substantive part: leave the old peak and the switch re-trips on the next cycle.
+So "clear the halt" and "accept this equity as the new baseline" are one
+decision, taken once, with a note that is stored. Before clearing, answer *why*
+the drawdown happened — a normal losing streak is a different decision from a
+broken feed or a sizing bug.
 
 ### Data looks wrong
 

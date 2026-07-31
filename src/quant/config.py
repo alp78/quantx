@@ -61,7 +61,16 @@ class Settings(BaseSettings):
     alpaca_paper: bool = True
 
     #: Hard stop, checked before every order submission (standing rule 4).
-    kill_switch_max_drawdown_pct: float = Field(default=10.0, gt=0, le=100)
+    #:
+    #: Must sit *above* the drawdown the traded system produces on its own, or
+    #: the switch stops a normal losing streak rather than a tail event. System 4
+    #: draws down 20.8-25.9% across cost scenarios; the previous default of 10%
+    #: would have fired eleven times between 1995 and 2019 and left the account
+    #: halted on 22% of all trading days. A flatten latches and needs a manual
+    #: re-arm, so a threshold set too tight does not make the system safer — it
+    #: converts every ordinary drawdown into a realised loss and a stopped
+    #: system.
+    kill_switch_max_drawdown_pct: float = Field(default=30.0, gt=0, le=100)
 
     @property
     def parquet_dir(self) -> Path:

@@ -78,6 +78,24 @@ class OrderRecord:
     avg_fill_price: Decimal | None = None
     reason: str = ""
 
+    venue: str = ""
+    """Which broker holds this order, from ``Broker.name``.
+
+    A journal is shared by every tool that opens the state directory, and
+    reconciliation asks *a* broker whether it has each order. Nothing recorded
+    which broker an order was sent to, so pointing any tool at the wrong venue
+    made every live order "confirmed absent" and rewrote it back to ``INTENT``.
+    Observed: ``scripts/status.py``, which defaults to the paper broker and
+    advertises itself as read-only, silently did exactly that to ten live
+    Alpaca orders. Thirty-six hours later they would have been marked stale and
+    re-placed, against positions the venue already held.
+
+    Empty means a row written before this column existed. Those are adopted by
+    whichever venue first reconciles them rather than blocking, because a
+    migration must not make an existing journal unopenable — but a row that
+    names a *different* venue is refused, loudly.
+    """
+
     def __post_init__(self) -> None:
         if self.quantity <= 0:
             raise ValueError(f"quantity must be positive, got {self.quantity}")
