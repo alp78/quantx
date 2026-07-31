@@ -26,6 +26,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -392,17 +393,47 @@ def save_stop_state(
     an empty stop book and refused to trade. Observed on the first live
     submission: nine orders, zero state.
     """
-    held = {s for s, p in broker.get_positions().items() if p.quantity != 0}
+    positions = {s: p for s, p in broker.get_positions().items() if p.quantity != 0}
+    held = set(positions)
     live = {record.symbol for record in journal.unresolved()}
     keep = held | live
-    journal.save_positions(
-        {s: state for s, state in planned.items() if s in keep}, calendar=calendar
-    )
+
+    book: dict[Symbol, PositionState] = {}
+    corrected = 0
+    for symbol, state in planned.items():
+        if symbol not in keep:
+            continue
+        venue = positions.get(symbol)
+        if venue is not None and venue.avg_price > 0:
+            # The plan sized against last night's close; the fill happened at
+            # this morning's open, and those are different numbers — measured
+            # on the first real fills, by up to 7%. The backtest's `_fill_entry`
+            # records the *realised* price for exactly this reason, so recording
+            # the planned one here is a parity break, and a silent one.
+            #
+            # `high_water` is the field that bites: it anchors the trailing
+            # stop, so a planned value leaves every trailing floor set against a
+            # price that never traded. `max` because a position that has already
+            # run up must never have its high-water mark pulled back down.
+            #
+            # Not applied to symbols with no venue position: those are orders
+            # still resting, where the planned price is the only estimate there
+            # is, and the correction lands on the cycle after they fill.
+            fill = float(venue.avg_price)
+            if state.entry_price != fill or state.high_water < fill:
+                corrected += 1
+            book[symbol] = replace(state, entry_price=fill, high_water=max(state.high_water, fill))
+            continue
+        book[symbol] = state
+
+    journal.save_positions(book, calendar=calendar)
     logger.info(
-        "saved stop state for {} symbol(s) ({} held, {} order(s) still live)",
-        len(keep & set(planned)),
+        "saved stop state for {} symbol(s) ({} held, {} order(s) still live, "
+        "{} re-anchored to the realised fill)",
+        len(book),
         len(held),
         len(live),
+        corrected,
     )
 
 

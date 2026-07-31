@@ -54,6 +54,7 @@ from quant.run_cycle import (
     check_freshness,
     main,
     reconcile_stop_state,
+    save_stop_state,
 )
 from quant.run_cycle import WARMUP as WARMUP_LIVE
 from quant.strategies.bensdorp import LongTrendLowVolatility, atr_frame
@@ -496,6 +497,129 @@ def test_the_live_window_covers_the_deepest_traded_lookback():
         f"{LIVE_HISTORY_YEARS} years is {sessions} sessions, which is not three "
         f"times the deepest lookback ({deepest})"
     )
+
+
+def test_stop_state_is_anchored_to_the_realised_fill(panel: Panel, tmp_path: Path):
+    """The plan sizes on last night's close; the fill happens at this morning's
+    open, and they are different numbers.
+
+    The backtest's ``_fill_entry`` records the *realised* price for exactly this
+    reason. The live path saved the planned one, so ``entry_price`` and
+    ``high_water`` described a price that never traded — measured on the first
+    real fills as up to 7% out, on all ten positions.
+
+    ``high_water`` is the one that bites: it anchors the trailing stop, so every
+    trailing floor was set against a fiction. On CW the floor sat at 543.53 when
+    the fill said 581.93.
+    """
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    broker = _priced_broker(panel)
+    symbol = panel.symbols[0]
+
+    planned_price = 100.0
+    planned = {
+        symbol: PositionState(
+            symbol=symbol,
+            units=10.0,
+            entry_price=planned_price,
+            entry_bar=WARMUP,
+            stop=planned_price * 0.9,
+            high_water=planned_price,
+        )
+    }
+
+    # The venue filled 7% above where the plan sized.
+    fill = 107.0
+    broker.set_price(symbol, Decimal(str(fill)))
+    broker.submit(
+        Order(
+            symbol=symbol,
+            side=OrderSide.BUY,
+            quantity=Decimal(10),
+            client_order_id=ClientOrderId("filled-1"),
+        )
+    )
+
+    save_stop_state(journal, broker, planned, calendar=list(panel.index))
+
+    stored = journal.positions(calendar=list(panel.index))[symbol]
+    assert stored.entry_price == fill, "entry price still describes the planned price"
+    assert stored.high_water == fill, "the trailing stop is anchored to a price that never traded"
+    assert stored.stop == planned_price * 0.9, "the planned stop must be kept, as the backtest does"
+
+
+def test_a_run_up_position_never_has_its_high_water_pulled_back(panel: Panel, tmp_path: Path):
+    """Re-anchoring runs every cycle, so it must be idempotent and one-way.
+
+    Pulling the mark back to the entry on a position that has already risen
+    would hand back gains the trailing stop had locked in — silently, which is
+    the whole reason this state is journalled rather than recomputed.
+    """
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    broker = _priced_broker(panel)
+    symbol = panel.symbols[0]
+
+    fill = 100.0
+    broker.set_price(symbol, Decimal(str(fill)))
+    broker.submit(
+        Order(
+            symbol=symbol,
+            side=OrderSide.BUY,
+            quantity=Decimal(10),
+            client_order_id=ClientOrderId("filled-1"),
+        )
+    )
+
+    risen = {
+        symbol: PositionState(
+            symbol=symbol,
+            units=10.0,
+            entry_price=fill,
+            entry_bar=WARMUP,
+            stop=95.0,
+            high_water=140.0,  # the position ran up since entry
+        )
+    }
+    save_stop_state(journal, broker, risen, calendar=list(panel.index))
+
+    stored = journal.positions(calendar=list(panel.index))[symbol]
+    assert stored.high_water == 140.0, "the high-water mark was pulled back to the entry"
+
+
+def test_a_resting_order_keeps_its_planned_price(panel: Panel, tmp_path: Path):
+    """Nothing has filled, so there is no realised price to anchor to.
+
+    The planned value is the only estimate available, and the correction lands
+    on the cycle after the fill.
+    """
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    broker = _priced_broker(panel)
+    symbol = panel.symbols[0]
+
+    order = Order(
+        symbol=symbol,
+        side=OrderSide.BUY,
+        quantity=Decimal(10),
+        client_order_id=ClientOrderId("resting-1"),
+    )
+    journal.record_intent(order, "C1", venue="paper")
+    journal.update(order.client_order_id, OrderState.SUBMITTED, broker_order_id=OrderId("v-1"))
+
+    planned = {
+        symbol: PositionState(
+            symbol=symbol,
+            units=10.0,
+            entry_price=100.0,
+            entry_bar=WARMUP,
+            stop=90.0,
+            high_water=100.0,
+        )
+    }
+    save_stop_state(journal, broker, planned, calendar=list(panel.index))
+
+    stored = journal.positions(calendar=list(panel.index))[symbol]
+    assert stored.entry_price == 100.0
+    assert stored.high_water == 100.0
 
 
 def _stop_state(panel: Panel, symbol: Symbol) -> PositionState:
