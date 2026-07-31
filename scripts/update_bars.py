@@ -31,7 +31,7 @@ from quant.data.eodhd_provider import EODHDProvider
 from quant.data.refresh import MAX_CATCHUP_DAYS, refresh, sessions_to_fetch
 from quant.data.store import BarStore
 from quant.research.config import BENCHMARK, UNIVERSE_PATH
-from quant.run_cycle import MAX_BAR_AGE
+from quant.run_cycle import MAX_BAR_AGE, notify
 from quant.types import Timeframe
 
 
@@ -110,8 +110,22 @@ def main() -> int:
             age.days,
             MAX_BAR_AGE.days,
         )
+        notify(
+            f"⚠️ bars are {age.days} days stale after a refresh (limit "
+            f"{MAX_BAR_AGE.days}). Tonight's cycle will refuse to trade."
+        )
         return 1
-    return 0 if result.ok else 1
+
+    if not result.ok:
+        # Only on failure. A refresh that worked is not news, and a channel that
+        # sends a message every night is a channel that gets muted — taking the
+        # nights that mattered with it.
+        notify(
+            f"⚠️ bar refresh: {len(result.failed)} symbol(s) failed\n\n"
+            + "\n".join(f"{s}: {why}" for s, why in list(result.failed.items())[:10])
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

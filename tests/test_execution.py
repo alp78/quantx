@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from quant.config import settings
 from quant.execution.broker import OrderRejectedError
 from quant.execution.cycle import TradingCycle, target_to_orders
 from quant.execution.ids import client_order_id
@@ -23,7 +24,7 @@ from quant.execution.reconcile import VenueMismatchError, reconcile
 from quant.execution.state import OrderState
 from quant.notify.telegram import TelegramNotifier, format_digest
 from quant.risk.kill_switch import KillSwitch, TradingState
-from quant.run_cycle import load_targets, main
+from quant.run_cycle import load_targets, main, notify
 from quant.strategies.targets import PositionState
 from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Position, Symbol
 
@@ -956,3 +957,20 @@ def test_save_positions_is_all_or_nothing(journal: OrderJournal, monkeypatch):
     survived = journal.positions(calendar=calendar)
     assert Symbol("AAA") in survived, "rollback did not restore the book"
     assert survived[Symbol("AAA")].high_water == 120.0
+
+
+def test_no_test_can_reach_telegram(tmp_path: Path):
+    """The guard in conftest, asserted rather than assumed.
+
+    ``main`` reads the real ``.env`` through ``settings``, and several tests
+    call it. Without the autouse fixture, configuring notifications would make
+    pytest message the operator's phone several times a run with invented
+    cycles — and the natural response to junk alerts is to mute the channel that
+    also carries the real ones.
+    """
+    assert settings.telegram_bot_token is None, "conftest did not clear the token"
+    assert settings.telegram_chat_id is None, "conftest did not clear the chat id"
+
+    # And the choke point every caller goes through is a no-op without them.
+    notify("this must not leave the machine")
+    assert not TelegramNotifier("", "").send("nor this")

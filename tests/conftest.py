@@ -12,11 +12,35 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from quant.config import settings
 from quant.data import BarStore
 from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
 
 SYMBOL = Symbol("BTC/USDT")
 PROVIDER = "testvenue"
+
+
+@pytest.fixture(autouse=True)
+def _no_side_channels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing in the suite may reach the outside world through settings.
+
+    ``Settings`` reads the real ``.env``, and ``run_cycle.main`` — which several
+    tests call — sends a Telegram digest whenever a token is configured. So the
+    moment notifications were set up, ``pytest`` would message the operator's
+    phone several times a run with invented cycles from ``tmp_path``. The alerts
+    would be real, the trades would not, and the natural response to a stream of
+    junk alerts is to mute the channel that also carries the real ones.
+
+    Autouse rather than opt-in: a test that forgets this is exactly the test
+    that sends the message.
+
+    Through ``__dict__`` because ``Settings`` is frozen — which is right for a
+    config object and means ``setattr`` is not available. Pydantic keeps field
+    values there, so this is still a real override and ``monkeypatch`` still
+    restores it.
+    """
+    monkeypatch.setitem(settings.__dict__, "telegram_bot_token", None)
+    monkeypatch.setitem(settings.__dict__, "telegram_chat_id", None)
 
 
 def make_bars(

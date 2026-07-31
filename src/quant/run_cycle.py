@@ -484,9 +484,42 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def notify(text: str) -> None:
+    """Best-effort digest. Never raises, and never blocks trading.
 
+    A notifier that can throw is a notifier that can leave a position open, so
+    this swallows everything — including a missing configuration, which is the
+    normal state during development.
+    """
+    token = settings.telegram_bot_token
+    if token is None or not settings.telegram_chat_id:
+        return
+    TelegramNotifier(token.get_secret_value(), settings.telegram_chat_id).send(text)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one cycle, and say something either way.
+
+    The digest used to be sent from the end of the happy path only. Every way
+    this exits early — stale bars, a venue mismatch, an unmanaged position, a
+    crash — sent nothing at all, which inverted the whole point: the nights that
+    needed a human were exactly the nights that were silent, and the nights that
+    needed nothing sent a cheerful tick.
+    """
+    args = build_parser().parse_args(argv)
+    try:
+        return _run(args)
+    except SystemExit as exc:
+        # The deliberate refusals: stale data, state that does not reconcile.
+        # Correct behaviour, and still the thing most worth being told about.
+        notify(f"⚠️ cycle did not run\n\n{exc}")
+        raise
+    except BaseException as exc:
+        notify(f"⚠️ cycle crashed\n\n{type(exc).__name__}: {exc}")
+        raise
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.strategy and args.targets:
         raise SystemExit("--strategy and --targets are alternatives; pass one")
     if not args.strategy and not args.targets:
@@ -608,11 +641,7 @@ def main(argv: list[str] | None = None) -> int:
     if planned_state is not None:
         save_stop_state(journal, broker, planned_state, calendar=calendar)
 
-    token = settings.telegram_bot_token
-    if token is not None and settings.telegram_chat_id:
-        notifier = TelegramNotifier(token.get_secret_value(), settings.telegram_chat_id)
-        notifier.send(format_digest(report, equity=f"{broker.get_equity():,.2f}"))
-
+    notify(format_digest(report, equity=f"{broker.get_equity():,.2f}"))
     return 0 if report.ok else 1
 
 
