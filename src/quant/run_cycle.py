@@ -483,11 +483,26 @@ def main(argv: list[str] | None = None) -> int:
     cycle.collect_fills()
 
     if planned_state is not None:
-        # After the fills, not before: a rejected or unfilled order must not
-        # leave stop state behind for a position the venue never opened.
-        opened = {s for s, p in broker.get_positions().items() if p.quantity != 0}
+        # After the fills, not before: a *rejected* order must not leave stop
+        # state behind for a position the venue never opened.
+        #
+        # But "not filled yet" is not "rejected". Submitting outside market
+        # hours — which is exactly when a daily-bar system runs — leaves every
+        # order ACCEPTED and unfilled until the next open. Keying only on
+        # positions saved nothing at all, and the next cycle then found nine
+        # venue positions against an empty stop book and refused to trade.
+        # Observed on the first live submission; nine orders, zero state.
+        held_now = {s for s, p in broker.get_positions().items() if p.quantity != 0}
+        still_live = {record.symbol for record in journal.unresolved()}
+        keep = held_now | still_live
         journal.save_positions(
-            {s: state for s, state in planned_state.items() if s in opened}, calendar=calendar
+            {s: state for s, state in planned_state.items() if s in keep}, calendar=calendar
+        )
+        logger.info(
+            "saved stop state for {} symbol(s) ({} held, {} order(s) still live)",
+            len(keep & set(planned_state)),
+            len(held_now),
+            len(still_live),
         )
 
     token = settings.telegram_bot_token

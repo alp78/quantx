@@ -347,3 +347,28 @@ class _JournalStub:
 
     def peak_equity(self, *, at_least: Decimal | None = None) -> Decimal | None:
         return self.peak
+
+
+# -- the venue reserves more than the notional --------------------------------
+
+
+def test_the_whole_book_fits_inside_the_venues_reservation():
+    """Found on the first live submission: the tenth order was rejected.
+
+    Ten slots at a 10% cap target 100% of equity. A broker sets aside more than
+    the notional for an unfilled market order — Alpaca reserved $189.54 against
+    $179.00 of orders, a 5.9% markup — so with a 0.5% buffer the last order can
+    never fit, on any account size.
+    """
+    observed_markup = 1.059
+    prices = {Symbol(f"S{i}.US"): 100.0 for i in range(10)}
+    entries = plan(
+        200.0,
+        lot=FRACTIONAL_LOT,
+        ranked=list(prices),
+        prices=prices,
+    )
+
+    assert len(entries) == 10, "the book no longer fills every slot"
+    reserved = sum(e.units * 100.0 for e in entries) * observed_markup
+    assert reserved <= 200.0, f"venue would reserve {reserved:.2f} against 200.00"

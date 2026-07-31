@@ -60,7 +60,18 @@ __all__ = [
 
 
 #: Default fraction of cash held back when sizing. See :attr:`SizingRules.cash_buffer`.
-CASH_BUFFER = 0.005
+#:
+#: **7%, measured against a live venue rather than chosen.** It was 0.5%, which
+#: is smaller than the amount a broker sets aside for an unfilled market order.
+#: On the first real submission Alpaca reserved $189.54 against nine orders
+#: whose notional was $179.00 — a 5.9% markup, because the fill price of a
+#: market order is not yet known and the venue protects itself against the gap.
+#: The tenth order was rejected for insufficient buying power.
+#:
+#: Ten slots at a 10% cap target 100% of equity, so with any venue markup at all
+#: the last order can never fit. 7% covers the observed 5.9% with headroom for a
+#: more volatile open. It is not free — it is 7% of the book permanently in cash.
+CASH_BUFFER = 0.07
 
 
 class StopPolicy(StrEnum):

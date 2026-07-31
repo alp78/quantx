@@ -195,13 +195,22 @@ def test_an_unfinished_cycle_is_a_problem(journal_path: Path, runs_root: Path):
 
 
 def test_silence_becomes_an_outage(journal_path: Path, runs_root: Path):
-    """A cycle that has not run in days is the failure nobody notices."""
+    """A cycle that has not run in days is the failure nobody notices.
+
+    ``later`` is derived from the cycle's own recorded start rather than from a
+    fixed date: ``start_cycle`` stamps the wall clock, so an absolute offset
+    made this pass on the day it was written and fail the next.
+    """
     a_journal(journal_path)
     view = JournalView(journal_path)
-    later = NOW + STALE_AFTER + timedelta(days=1)
+    started = view.cycles()[0].started_at
+    later = started + STALE_AFTER + timedelta(days=1)
 
     health = view.health(switch=SWITCH, now=later)
     assert any("outage" in problem for problem in health.problems)
+
+    fresh = view.health(switch=SWITCH, now=started + timedelta(days=1))
+    assert not any("outage" in problem for problem in fresh.problems)
 
 
 def test_a_drawdown_past_the_limit_trips_the_reported_state(journal_path: Path, runs_root: Path):
