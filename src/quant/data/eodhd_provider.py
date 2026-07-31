@@ -34,7 +34,7 @@ filters use, so this is the right way round.
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import httpx
@@ -207,6 +207,58 @@ class EODHDProvider:
             requested_until=until,
             provider=self.name,
         )
+
+    def fetch_bulk_day(self, day: date, exchange: str = "US") -> dict[Symbol, pd.DataFrame]:
+        """Every symbol's bar for one session, in a single call.
+
+        A daily refresh of this universe is 21,570 symbols. Fetched one at a
+        time that is 21,570 calls against a 100,000/day budget, and about an
+        hour of wall clock — every night, to append one bar each. This endpoint
+        returns the whole exchange for one day in one call.
+
+        Parsed through the same :meth:`_to_frame` as ``/eod`` so a bar appended
+        here is indistinguishable from one backfilled there. They must agree:
+        the adjustment convention is what makes a 200-day average meaningful,
+        and two conventions in one file is a discontinuity the strategy would
+        read as a price move.
+        """
+        rows = self._get(f"eod-bulk-last-day/{exchange}", {"date": day.isoformat()})
+        if not isinstance(rows, list):
+            return {}
+
+        by_symbol: dict[Symbol, list[dict[str, Any]]] = {}
+        for row in rows:
+            code = row.get("code")
+            if not code:
+                continue
+            # The bulk feed names the exchange in its own column; `/eod` wants
+            # it in the symbol. Normalising here keeps the store keyed one way.
+            by_symbol.setdefault(Symbol(f"{code}.{exchange}"), []).append(row)
+        return {symbol: self._to_frame(rows) for symbol, rows in by_symbol.items()}
+
+    def fetch_corporate_actions(self, day: date, exchange: str = "US") -> set[Symbol]:
+        """Symbols with a split or dividend on ``day``.
+
+        The reason a daily append is not enough on its own. ``adjusted_close``
+        is computed backwards from the latest price, so a split rewrites *every
+        historical bar* at the vendor while the copy on disk keeps the old
+        basis. Appending one post-split bar to pre-split history puts a 2:1
+        split in the series as a 50% overnight fall — which a trend system
+        reads as a real move, stops out on, and never flags, because nothing
+        about the file looks wrong.
+
+        Two calls a day to learn which symbols need their history refetched is
+        cheap next to that.
+        """
+        touched: set[Symbol] = set()
+        for kind in ("splits", "dividends"):
+            rows = self._get(
+                f"eod-bulk-last-day/{exchange}", {"type": kind, "date": day.isoformat()}
+            )
+            if not isinstance(rows, list):
+                continue
+            touched |= {Symbol(f"{r['code']}.{exchange}") for r in rows if r.get("code")}
+        return touched
 
     def list_symbols(self, exchange: str = "US") -> list[Symbol]:
         """Every ticker on an exchange, **including delisted ones on paid plans**.

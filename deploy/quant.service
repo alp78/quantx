@@ -30,9 +30,15 @@ StandardError=journal
 SyslogIdentifier=quant
 
 # The process needs exactly two writable places: its own state and its data.
+#
+# logs/ used to be listed here and is gitignored, so it does not exist on a
+# fresh clone — systemd then fails the mount namespace with 226/NAMESPACE
+# before the process starts. Nothing writes files there; output goes to the
+# journal. Found when the ingest unit was first started under systemd rather
+# than by hand.
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/quant/state %h/quant/data %h/quant/logs
+ReadWritePaths=%h/quant/state %h/quant/data
 PrivateTmp=true
 NoNewPrivileges=true
 

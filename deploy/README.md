@@ -15,20 +15,46 @@ Everything durable lives in `state/`, and the whole recovery story is in
 
 ```bash
 mkdir -p ~/.config/systemd/user
-cp deploy/quant.service deploy/quant.timer ~/.config/systemd/user/
+cp deploy/quant-ingest.service deploy/quant-ingest.timer \
+   deploy/quant.service deploy/quant.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now quant.timer
+
+systemctl --user enable --now quant-ingest.timer   # refresh bars
+systemctl --user enable --now quant.timer          # trade
 
 # Survive logout — otherwise user units stop when the session ends, which on a
 # VPS means the timer silently stops the first time you disconnect.
 sudo loginctl enable-linger "$USER"
 ```
 
+**Enable the ingest timer before the trading timer, and consider running with
+only the first one for a while.** Refreshing bars touches no money; a mistake
+there costs a re-run. The trading timer places orders unattended, and it is
+worth having watched a few cycles by hand before nobody is watching.
+
+## Two timers, and why they are not chained
+
+`quant-ingest.timer` refreshes the bar store at 21:40 UTC. `quant.timer` runs
+the cycle at 22:15. The gap is the point: the cycle decides on the last stored
+bar, so a refresh that has not finished means the cycle either trades
+yesterday's signal or refuses to trade at all.
+
+They are deliberately **not** joined with `Before=`/`Requires=`. A failed
+refresh must not cancel the cycle — the cycle still has to reconcile, collect
+fills and manage stops on positions that are already open, and it refuses by
+itself to *decide* on stale bars (`MAX_BAR_AGE`, four days). Chaining them
+would turn "the vendor was down" into "nothing managed the open positions".
+
+Without the ingest timer the store simply stops being updated, and the failure
+is quiet: the cycle refuses to trade, correctly, in a log nobody reads, while
+the account does nothing for a week and everything looks fine.
+
 ## Check
 
 ```bash
-systemctl --user list-timers quant.timer     # when it next fires
-systemctl --user status quant.service        # last run
+systemctl --user list-timers --all           # when each next fires
+systemctl --user status quant.service        # last cycle
+systemctl --user status quant-ingest.service # last refresh
 journalctl --user -u quant.service -n 100 --no-pager
 ```
 
@@ -80,3 +106,11 @@ uptime monitor can watch the status code without parsing the body.
   in an unknown state is how one problem becomes several.
 * `TimeoutStopSec=30` then `SIGKILL`. Being killed hard is a tested path, not an
   emergency (`tests/test_recovery.py`).
+* `Restart=on-failure` **on the ingest unit only**, and the contrast is
+  deliberate: fetching bars is idempotent and touches no money, so a transient
+  vendor error should just be tried again. A trading cycle must not be.
+* Neither unit lists `logs/` in `ReadWritePaths`. Nothing writes files there —
+  output goes to the journal — and because `logs/` is gitignored it does not
+  exist on a fresh clone, so naming it made systemd fail the mount namespace
+  with `226/NAMESPACE` before the process even started. That error reads like a
+  permissions problem and is really a missing `mkdir`.

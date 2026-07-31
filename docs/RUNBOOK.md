@@ -213,6 +213,31 @@ mv data/parquet/eodhd data/parquet/eodhd.suspect
 
 Never do this to `state/`.
 
+### The bars are stale / "refusing to trade on stale data"
+
+```bash
+.quant/bin/python scripts/update_bars.py --dry-run   # which sessions are missing
+.quant/bin/python scripts/update_bars.py             # fetch them
+systemctl --user status quant-ingest.service         # why the timer's run failed
+```
+
+`quant-ingest.timer` refreshes the store at 21:40 UTC on weekdays, 35 minutes
+before the cycle. Three API calls a session, plus one per symbol that had a
+split or dividend.
+
+That last part is not an optimisation. `adjusted_close` is derived backwards
+from the latest price, so a split rewrites *every historical bar at the vendor*
+while the copy on disk keeps the old basis. Appending one post-split bar to
+pre-split history puts a 2:1 split into the series as a 50% overnight fall — a
+crash that never happened, which a trend system stops out on without anything
+looking wrong. The refresh watches the vendor's daily splits and dividends feed
+and refetches those symbols' whole history. On the first live run that was 11
+symbols, including CAG, CFG and STZ.
+
+A store more than ten days behind is a **restore, not a refresh** — the refresh
+caps its catch-up rather than walking back forever, and `build_universe.py`
+fetches deep history far more efficiently.
+
 ---
 
 ## 4b. Going live on Alpaca
