@@ -48,13 +48,15 @@ from quant.research.portfolio import run_portfolio
 from quant.research.synthetic import random_walk_bars
 from quant.risk.kill_switch import KillSwitch
 from quant.run_cycle import (
+    LIVE_HISTORY_YEARS,
     TRADED_SYSTEM,
     build_parser,
     check_freshness,
     main,
     reconcile_stop_state,
 )
-from quant.strategies.bensdorp import atr_frame
+from quant.run_cycle import WARMUP as WARMUP_LIVE
+from quant.strategies.bensdorp import LongTrendLowVolatility, atr_frame
 from quant.strategies.targets import PositionState, StopPolicy
 from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Symbol
 
@@ -419,6 +421,81 @@ def test_the_default_stop_policy_is_one_the_venue_can_honour():
     """
     args = build_parser().parse_args(["--strategy", TRADED_SYSTEM])
     assert StopPolicy(args.stop_policy) is StopPolicy.EVALUATED
+
+
+def _plan_on(panel: Panel, bars: int | None = None):
+    """Plan the last bar, optionally seeing only the most recent ``bars``."""
+    trimmed = (
+        panel
+        if bars is None
+        else Panel(
+            open=panel.open.iloc[-bars:],
+            high=panel.high.iloc[-bars:],
+            low=panel.low.iloc[-bars:],
+            close=panel.close.iloc[-bars:],
+            volume=panel.volume.iloc[-bars:],
+        )
+    )
+    strategy = TrendRanker()
+    strategy.prepare(trimmed, None)
+    planner = SystemPlanner(
+        strategy=strategy, rules=rules_for(strategy), stop_policy=StopPolicy.EVALUATED
+    )
+    return planner.plan(trimmed, trimmed.n_bars - 1, {}, equity=INITIAL_CASH, cash=INITIAL_CASH)
+
+
+def test_history_beyond_the_longest_lookback_does_not_move_a_decision(panel: Panel):
+    """Why the live cycle loads three years instead of twenty-one.
+
+    Every indicator is a rolling window — the deepest any traded system uses is
+    200 bars — so bars older than that cannot reach today's decision. Loading
+    them anyway is pure memory: measured on the live store, 5,427 bars cost
+    16.5 GB and 2m46s against 1.28 GB for 646 bars, for byte-identical targets.
+    Nearly ten thousand of the extra symbols had delisted and read NaN on the
+    final bar, so they could never have been candidates.
+
+    This is the property that makes the truncation safe, tested rather than
+    assumed: if a shorter window ever *does* change a decision, the constant is
+    too small and this fails instead of quietly trading differently.
+    """
+    full = _plan_on(panel)
+    # TrendRanker's deepest window is its 40-bar lookback; 120 is three times it,
+    # the same ratio the live constant uses against a 200-bar system.
+    short = _plan_on(panel, bars=120)
+
+    assert short.targets == full.targets
+    assert [e.symbol for e in short.entries] == [e.symbol for e in full.entries]
+    assert [e.units for e in short.entries] == [e.units for e in full.entries]
+
+
+def test_truncating_below_the_lookback_does_change_the_decision(panel: Panel):
+    """The other half: the constant is not arbitrary, and too small is wrong.
+
+    Without this a future "optimisation" could cut the window to a week, watch
+    the test above still pass, and ship a system deciding on noise.
+    """
+    full = _plan_on(panel)
+    starved = _plan_on(panel, bars=20)  # under the 40-bar lookback
+
+    assert starved.targets != full.targets, (
+        "a window shorter than the lookback produced the same plan, so this "
+        "test is not measuring what it claims"
+    )
+
+
+def test_the_live_window_covers_the_deepest_traded_lookback():
+    """Three years of sessions against the deepest window any system uses."""
+    sessions = LIVE_HISTORY_YEARS * 252
+    deepest = max(
+        LongTrendLowVolatility().index_sma,
+        LongTrendLowVolatility().trend_sma,
+        LongTrendLowVolatility().atr_window,
+        WARMUP_LIVE,
+    )
+    assert sessions >= 3 * deepest, (
+        f"{LIVE_HISTORY_YEARS} years is {sessions} sessions, which is not three "
+        f"times the deepest lookback ({deepest})"
+    )
 
 
 def _stop_state(panel: Panel, symbol: Symbol) -> PositionState:

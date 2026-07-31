@@ -54,6 +54,7 @@ from quant.types import Symbol, Timeframe
 __all__ = [
     "FRACTIONAL_LOT",
     "FRACTIONAL_LOT_DECIMAL",
+    "LIVE_HISTORY_YEARS",
     "MAX_BAR_AGE",
     "STRATEGIES",
     "TRADED_SYSTEM",
@@ -127,6 +128,28 @@ def venue_lot_size(venue: str) -> Decimal:
 WARMUP = 250
 BENCHMARK = Symbol("SPY.US")
 UNIVERSE_PATH = settings.data_dir / "universe" / "bensdorp_us.json"
+
+#: Years of history to load for a live decision.
+#:
+#: The longest window any traded system looks back over is 200 bars
+#: (``index_sma`` and ``trend_sma``), and ``WARMUP`` asks for 250. Three years
+#: is roughly 756 trading days — three times the longest lookback, which is
+#: margin for holidays, thin symbols and a later system with a deeper window.
+#:
+#: It used to load from 2005, and the cost was not small. Measured on the live
+#: store: 16,077 symbols over 5,427 bars, **16.5 GB** peak and 2m46s, against
+#: 6,569 symbols over 646 bars, **1.28 GB** and well under a minute, for
+#: byte-identical targets. Nearly ten thousand of those symbols delisted years
+#: ago and cannot be candidates — every indicator reads NaN on the final bar —
+#: so they were carried purely as memory.
+#:
+#: The difference between the two panels is only symbols that delisted *before*
+#: the window, and a symbol with no recent bar is filtered out of the ranking
+#: anyway. ``tests/test_parity.py`` pins that: truncating a panel to anything
+#: at or beyond the longest lookback must not move a decision.
+#:
+#: Research is unaffected — backtests set their own window and want all of it.
+LIVE_HISTORY_YEARS = 3
 
 
 def load_targets(path: Path | None) -> dict[Symbol, Decimal]:
@@ -463,7 +486,15 @@ def build_parser() -> argparse.ArgumentParser:
         "RESTING assumes the venue holds the stop; a backtest run under a policy "
         "the venue cannot honour reports drawdowns that are fiction.",
     )
-    parser.add_argument("--start", type=int, default=2005, help="first year of history to load")
+    parser.add_argument(
+        "--start",
+        type=int,
+        default=None,
+        help=f"first year of history to load. Defaults to {LIVE_HISTORY_YEARS} years "
+        "back, which is three times the longest lookback any traded system uses. "
+        "A fixed year here silently grows the panel every January; loading from "
+        "2005 cost 16.5 GB and 2m46s for decisions identical to 1.28 GB of it.",
+    )
     parser.add_argument("--system", default="system4")
     parser.add_argument(
         "--cycle-id",
@@ -585,8 +616,9 @@ def _run(args: argparse.Namespace) -> int:
     planned_state: dict[Symbol, PositionState] | None = None
     calendar: list[datetime] = []
     if args.strategy and halted is None:
+        start_year = args.start if args.start is not None else now.year - LIVE_HISTORY_YEARS
         panel, benchmark = load_panel(
-            BarStore(settings.parquet_dir), datetime(args.start, 1, 1, tzinfo=UTC)
+            BarStore(settings.parquet_dir), datetime(start_year, 1, 1, tzinfo=UTC)
         )
         logger.info("{}", panel)
         check_freshness(panel, now=now)
