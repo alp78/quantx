@@ -41,7 +41,7 @@
     a { color: #7aa2d6; }
     code { color: var(--dim); }
     .chart { background: var(--panel); border: 1px solid var(--line);
-             border-radius: 4px; padding: .5rem; margin-bottom: 1rem; }
+             border-radius: 4px; padding: .5rem; margin: 0 0 1rem; }
     .legend { display: flex; gap: 1.25rem; flex-wrap: wrap; padding: .25rem .5rem 0;
               font-size: .8rem; color: var(--dim); }
     .legend i { display: inline-block; width: .7rem; height: .7rem;
@@ -51,6 +51,15 @@
              border: 1px solid var(--line); border-radius: 4px;
              padding: .35rem .9rem; cursor: pointer; }
     button:hover { border-color: var(--dim); }
+    /* Numbers in a column have to line up to be scannable; a standalone value
+       does not, because tabular figures make one look loose at size. */
+    td.num, th.num { font-variant-numeric: tabular-nums; }
+    th[aria-sort] { cursor: pointer; user-select: none; white-space: nowrap; }
+    th[aria-sort]:hover { color: var(--text); }
+    th[aria-sort]::after { content: "\2003"; color: var(--line); }
+    th[aria-sort="ascending"]::after { content: " \25B2"; color: var(--dim); }
+    th[aria-sort="descending"]::after { content: " \25BC"; color: var(--dim); }
+    th[aria-sort]:focus-visible { outline: 1px solid var(--dim); outline-offset: 2px; }
   </style>
 </head>
 <body>
@@ -58,7 +67,7 @@
   <nav>
     <strong>quant</strong>
     <a href="/" class="{{ 'on' if page == 'today' }}">today</a>
-    <a href="/positions" class="{{ 'on' if page == 'positions' }}">positions</a>
+    <a href="/book" class="{{ 'on' if page == 'book' }}">book</a>
     <a href="/metrics" class="{{ 'on' if page == 'metrics' }}">metrics</a>
     <a href="/trades" class="{{ 'on' if page == 'trades' }}">trades</a>
     <a href="/execution" class="{{ 'on' if page == 'execution' }}">execution</a>
@@ -73,5 +82,79 @@
 <main>
   {% block body %}{% endblock %}
 </main>
+<script>
+// Click a column heading to sort. Applies to every table on the site, so a
+// table gains sorting by existing rather than by opting in.
+//
+// Values are read from the rendered text and parsed leniently — money with
+// thousands separators, percentages, signed basis points, ISO dates and bare
+// numbers all become comparable numbers; anything else falls back to a
+// locale-aware string compare. A cell can override the parse with data-sort,
+// which is what the date columns use so "3 Aug" never sorts before "10 Jul".
+(function () {
+  function parse(cell) {
+    var explicit = cell.getAttribute("data-sort");
+    if (explicit !== null) {
+      var asNumber = Number(explicit);
+      return Number.isNaN(asNumber) ? explicit : asNumber;
+    }
+    var text = cell.textContent.trim();
+    if (text === "" || text === "—") { return null; }   // em dash = no value
+    var cleaned = text.replace(/[,\s]/g, "").replace(/[%$]|bps|d$/gi, "");
+    var value = Number(cleaned);
+    return Number.isNaN(value) ? text.toLowerCase() : value;
+  }
+
+  function compare(a, b) {
+    if (typeof a === "number" && typeof b === "number") { return a - b; }
+    return String(a).localeCompare(String(b));
+  }
+
+  // Blanks sink in BOTH directions: a missing value is not "smallest", it is
+  // absent, and the biggest-first view must not open with a screen of dashes.
+  // Handled here rather than inside compare() — negating a comparator that
+  // already ranked blanks last flips them to first, which is what the first
+  // version of this did.
+  function ranked(a, b, descending) {
+    if (a === null || b === null) {
+      if (a === null && b === null) { return 0; }
+      return a === null ? 1 : -1;
+    }
+    return descending ? -compare(a, b) : compare(a, b);
+  }
+
+  document.querySelectorAll("table").forEach(function (table) {
+    var head = table.tHead ? table.tHead.rows[0] : table.rows[0];
+    if (!head || table.rows.length < 3) { return; }   // nothing worth sorting
+    var body = table.tBodies[0] || table;
+
+    Array.prototype.forEach.call(head.cells, function (th, column) {
+      th.setAttribute("aria-sort", "none");
+      th.tabIndex = 0;
+
+      function sort() {
+        var descending = th.getAttribute("aria-sort") !== "descending";
+        Array.prototype.forEach.call(head.cells, function (other) {
+          other.setAttribute("aria-sort", "none");
+        });
+        th.setAttribute("aria-sort", descending ? "descending" : "ascending");
+
+        var rows = Array.prototype.slice.call(body.rows).filter(function (r) {
+          return r !== head && r.cells.length > column;
+        });
+        rows.sort(function (x, y) {
+          return ranked(parse(x.cells[column]), parse(y.cells[column]), descending);
+        });
+        rows.forEach(function (row) { body.appendChild(row); });
+      }
+
+      th.addEventListener("click", sort);
+      th.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); sort(); }
+      });
+    });
+  });
+})();
+</script>
 </body>
 </html>

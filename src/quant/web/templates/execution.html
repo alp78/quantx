@@ -40,6 +40,19 @@
   </div>
 </div>
 
+<h2>distribution</h2>
+<p class="dim">
+  Right of the line is money lost between deciding and filling. A distribution
+  centred near zero means the decide-at-close, fill-at-next-open assumption is
+  holding; a long right tail means it is not, and the cause is upstream — stale
+  bars, a late cycle, or a market that gaps.
+</p>
+{% with plot = distribution,
+        empty = 'No order has settled against a planned price yet.' %}
+  {% include "_plot.html" %}
+{% endwith %}
+
+<h2>every order</h2>
 {% if rows %}
 <table>
   <tr>

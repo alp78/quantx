@@ -350,6 +350,57 @@ class MetricsView:
             mean_days=sum(t.days_held for t in trades) / len(trades),
         )
 
+    # -- distributions, for the charts ------------------------------------
+
+    def returns(self) -> list[float]:
+        """Every closed trade's return, for a histogram."""
+        return [t.return_pct for t in self.trades(limit=10_000)]
+
+    def shortfall_bps(self) -> list[float]:
+        """Every settled order's execution cost, for a histogram.
+
+        Only settled rows: a resting order has no cost yet, and counting it as
+        zero would pull the distribution toward the middle exactly when orders
+        are failing to fill.
+        """
+        rows = self._rows("SELECT shortfall_bps FROM shortfall WHERE shortfall_bps IS NOT NULL")
+        return [float(r["shortfall_bps"]) for r in rows]
+
+    def latest_positions(self) -> list[dict[str, Any]]:
+        """The most recent snapshot of the book, one row per symbol.
+
+        Taken from the newest cycle that recorded any position rather than from
+        each symbol's own newest row: mixing snapshots would put yesterday's
+        mark for one symbol beside today's for another, and the resulting
+        allocation would not sum to a book that ever existed.
+        """
+        newest = self._rows("SELECT MAX(cycle_id) AS cycle_id FROM position_metrics")
+        if not newest or newest[0]["cycle_id"] is None:
+            return []
+        rows = self._rows(
+            "SELECT symbol, units, entry_price, price, stop, high_water, stop_room, unrealised "
+            "FROM position_metrics WHERE cycle_id = ? ORDER BY symbol",
+            (newest[0]["cycle_id"],),
+        )
+        book: list[dict[str, Any]] = []
+        for r in rows:
+            price = _decimal(r["price"])
+            units = Decimal(r["units"])
+            book.append(
+                {
+                    "symbol": Symbol(r["symbol"]),
+                    "units": units,
+                    "entry_price": Decimal(r["entry_price"]),
+                    "price": price,
+                    "stop": Decimal(r["stop"]),
+                    "high_water": Decimal(r["high_water"]),
+                    "stop_room": None if r["stop_room"] is None else float(r["stop_room"]),
+                    "unrealised": _decimal(r["unrealised"]),
+                    "value": None if price is None else price * units,
+                }
+            )
+        return book
+
     # -- one position over time -------------------------------------------
 
     def position_history(self, symbol: Symbol, limit: int = 400) -> list[dict[str, Any]]:

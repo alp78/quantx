@@ -1,0 +1,27 @@
+{#
+  A chart plus its legend, for the metrics pages.
+
+  Separate from _chart.html because that partial keys "is there anything to
+  draw" off the legend, and hardcodes the equity curve's caption. A single
+  series correctly has no legend — the heading names it — so a legend-derived
+  emptiness test would render every one-series chart as "nothing here".
+
+  Emptiness is judged on the SVG. `caption` and `empty` are the caller's,
+  because only the caller knows why a chart has no data, and "no trade has
+  closed yet" is a different fact from "this is broken".
+#}
+{% if plot and plot.svg %}
+<figure class="chart">
+  {{ plot.svg | safe }}
+  {% if plot.legend or caption %}
+  <figcaption class="legend">
+    {% for label, colour in plot.legend %}
+    <span><i style="background: {{ colour }}"></i>{{ label }}</span>
+    {% endfor %}
+    {% if caption %}<span class="dim">{{ caption }}</span>{% endif %}
+  </figcaption>
+  {% endif %}
+</figure>
+{% else %}
+<p class="empty">{{ empty or 'Not enough data to draw yet.' }}</p>
+{% endif %}

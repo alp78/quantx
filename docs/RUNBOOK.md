@@ -74,12 +74,21 @@ journal are the truth and the dashboard has a bug.
 | Page | Answers |
 |---|---|
 | `/` | Does anything need attention right now |
-| `/positions` | What is held and how close each stop is |
+| `/book` | **How close each stop is**, position sizes, invested against cash |
 | `/metrics` | Equity, drawdown, and every cycle that has run |
-| `/trades` | Closed round trips, with MFE and MAE |
+| `/trades` | Closed round trips, their return distribution, MFE and MAE |
 | `/execution` | What each fill cost against the price the decision assumed |
 | `/funnel` | Why candidates did not become entries |
-| `/cycles`, `/runs` | Per-cycle orders, and research runs |
+| `/positions`, `/cycles`, `/runs` | Raw journal state, per-cycle orders, research runs |
+
+**Every table sorts** — click a column heading, or tab to it and press Enter.
+Money, percentages, basis points and holding periods sort as numbers rather
+than as text, so `100%` does not land before `9%`. Blank cells sink to the
+bottom in both directions: a missing value is absent, not smallest, and a
+descending sort must not open with a screen of dashes.
+
+`/book` is the page to open first on an ordinary day. It is the only one that
+says what might happen *tomorrow* — everything else is history.
 
 `GET /health` is the same information as JSON, answering 503 when anything
 needs attention. `/api/summary`, `/api/equity`, `/api/positions`, `/api/trades`

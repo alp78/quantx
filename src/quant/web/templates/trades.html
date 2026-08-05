@@ -25,11 +25,24 @@
   </div>
 </div>
 
+<h2>distribution of returns</h2>
+<p class="dim">
+  The shape a trend system is supposed to have: most trades small losses, a few
+  large gains carrying the whole result. If this ever comes out symmetric, the
+  exits are cutting winners.
+</p>
+{% with plot = distribution,
+        caption = 'one bin boundary sits exactly on zero',
+        empty = 'No trade has closed yet, so there is no distribution to draw.' %}
+  {% include "_plot.html" %}
+{% endwith %}
+
+<h2>every trade</h2>
 <p class="dim">
   Matched FIFO from the journal's own fills, so a partial close splits into more
   than one row. MFE and MAE are the best and worst the trade ever looked while
   open — the numbers that say whether a stop is too tight, and the reason a
-  daily snapshot of every position is kept.
+  daily snapshot of every position is kept. Click a column to sort.
 </p>
 
 {% if trades %}

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% set page = "book" %}
+{% block title %}quant — book{% endblock %}
+{% block body %}
+
+<h1>the book</h1>
+
+<h2>how close each stop is</h2>
+<p class="dim">
+  Distance from the last mark down to the stop. This is the one chart that says
+  what might happen tomorrow — everything else on this site is history. Sorted
+  tightest first, because that is the order the question is asked in.
+</p>
+{% with plot = stops,
+        caption = 'measured from the mark, not the high-water mark',
+        empty = 'No position snapshot yet — this fills in on the next cycle.' %}
+  {% include "_plot.html" %}
+{% endwith %}
+
+<h2>position sizes</h2>
+<p class="dim">
+  Bars rather than a pie: ten slots sized to roughly the same amount is exactly
+  the case a pie reads worst, and the question here — is anything oversized —
+  is a comparison against a common baseline.
+</p>
+{% with plot = sizes, empty = 'No position snapshot yet.' %}
+  {% include "_plot.html" %}
+{% endwith %}
+
+<h2>invested against cash</h2>
+<p class="dim">
+  This one is a genuine part-to-whole, and it has two parts. The cash share is
+  the buffer that keeps a sized order from being rejected for want of a few
+  cents.
+</p>
+{% with plot = allocation, empty = 'Nothing held.' %}
+  {% include "_plot.html" %}
+{% endwith %}
+
+<h2>table view</h2>
+<table>
+  <tr>
+    <th>symbol</th><th class="num">units</th><th class="num">entry</th>
+    <th class="num">mark</th><th class="num">stop</th><th class="num">high water</th>
+    <th class="num">room</th><th class="num">value</th><th class="num">unrealised</th>
+  </tr>
+  {% for p in book %}
+  <tr>
+    <td><a href="/position/{{ p.symbol }}">{{ p.symbol }}</a></td>
+    <td class="num">{{ p.units }}</td>
+    <td class="num">{{ p.entry_price | money }}</td>
+    <td class="num">{{ p.price | money }}</td>
+    <td class="num">{{ p.stop | money }}</td>
+    <td class="num">{{ p.high_water | money }}</td>
+    <td class="num {{ 'bad' if p.stop_room is not none and p.stop_room < 0.03 }}">
+      {% if p.stop_room is not none %}{{ p.stop_room | pct }}{% else %}—{% endif %}
+    </td>
+    <td class="num">{{ p.value | money }}</td>
+    <td class="num {{ 'up' if p.unrealised and p.unrealised > 0 else ('down' if p.unrealised and p.unrealised < 0) }}">
+      {{ p.unrealised | money }}
+    </td>
+  </tr>
+  {% endfor %}
+  <tr>
+    <th>total</th><th></th><th></th><th></th><th></th><th></th><th></th>
+    <th class="num">{{ invested | money }}</th><th></th>
+  </tr>
+</table>
+<p class="dim">cash {{ cash | money }}</p>
+
+{% endblock %}

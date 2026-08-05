@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ from quant.config import settings
 from quant.research.runs import RunStore
 from quant.risk.kill_switch import KillSwitch
 from quant.types import Symbol
-from quant.web.chart import line_chart, metric_diff
+from quant.web.chart import bar_chart, histogram, line_chart, metric_diff, stacked_bar
 from quant.web.metrics import MetricsView
 from quant.web.queries import JournalView
 
@@ -146,7 +147,7 @@ def create_app(
             rows=metric_diff(left.metrics, right.metrics),
         )
 
-    register_metrics_pages(app, page=page, metrics=metrics)
+    register_metrics_pages(app, page=page, metrics=metrics, view=view, limits=limits)
 
     @app.get("/health")
     def health() -> JSONResponse:
@@ -175,7 +176,12 @@ def create_app(
 
 
 def register_metrics_pages(
-    app: FastAPI, *, page: Callable[..., HTMLResponse], metrics: MetricsView
+    app: FastAPI,
+    *,
+    page: Callable[..., HTMLResponse],
+    metrics: MetricsView,
+    view: JournalView,
+    limits: KillSwitch,
 ) -> None:
     """The pages backed by ``state/metrics.sqlite`` rather than the journal.
 
@@ -199,13 +205,76 @@ def register_metrics_pages(
 
     @app.get("/trades", response_class=HTMLResponse)
     def trades_page(request: Request) -> HTMLResponse:
-        return page(request, "trades.html", trades=metrics.trades(), stats=metrics.trade_stats())
+        return page(
+            request,
+            "trades.html",
+            trades=metrics.trades(),
+            stats=metrics.trade_stats(),
+            distribution=histogram(metrics.returns(), fmt="{:.0%}", low_is="loss", high_is="gain"),
+        )
 
     @app.get("/execution", response_class=HTMLResponse)
     def execution_page(request: Request) -> HTMLResponse:
         """Planned price against realised fill — the cost nothing else reports."""
         return page(
-            request, "execution.html", rows=metrics.shortfall(), summary=metrics.shortfall_summary()
+            request,
+            "execution.html",
+            rows=metrics.shortfall(),
+            summary=metrics.shortfall_summary(),
+            distribution=histogram(
+                metrics.shortfall_bps(),
+                fmt="{:+,.0f}",
+                # Inverted against the trade histogram on purpose: there, right
+                # is a gain; here, right is paying more than planned. The legend
+                # says which, because the colours alone would imply otherwise.
+                low_is="better than planned",
+                high_is="worse than planned",
+            ),
+        )
+
+    @app.get("/book", response_class=HTMLResponse)
+    def book_page(request: Request) -> HTMLResponse:
+        """How the money is spread, and which stops are closest.
+
+        Both questions are about the book as a whole rather than about one
+        position, which is why they are one page and not a column on another.
+        """
+        book = metrics.latest_positions()
+        withstops = sorted(
+            ((str(p["symbol"]), p["stop_room"]) for p in book if p["stop_room"] is not None),
+            key=lambda row: row[1],
+        )
+        invested = sum((p["value"] for p in book if p["value"] is not None), Decimal(0))
+        health = view.health(switch=limits)
+        cash = (health.equity or Decimal(0)) - invested
+        return page(
+            request,
+            "book.html",
+            book=book,
+            invested=invested,
+            cash=cash,
+            stops=bar_chart(
+                withstops,
+                fmt="{:.1%}",
+                threshold=0.03,
+                threshold_label="3%",
+            ),
+            # Per-position value is a *comparison*, not a part-to-whole: ten
+            # slots sized to roughly the same amount is the case a pie reads
+            # worst, and the question being asked is "is anything oversized",
+            # which bars on a common baseline answer directly.
+            sizes=bar_chart(
+                sorted(
+                    ((str(p["symbol"]), float(p["value"])) for p in book if p["value"] is not None),
+                    key=lambda row: row[1],
+                    reverse=True,
+                ),
+                fmt="{:,.2f}",
+            ),
+            # This one genuinely is a part-to-whole, and it has two parts.
+            allocation=stacked_bar(
+                [("invested", float(invested)), ("cash", float(max(cash, Decimal(0))))]
+            ),
         )
 
     @app.get("/funnel", response_class=HTMLResponse)

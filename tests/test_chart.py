@@ -8,13 +8,25 @@ being wrong would mislead rather than merely look bad.
 
 from __future__ import annotations
 
+import re
 from xml.etree import ElementTree
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from quant.web.chart import PALETTE, line_chart, metric_diff
+from quant.web.chart import (
+    PALETTE,
+    POLE_HIGH,
+    POLE_LOW,
+    STATUS_CRITICAL,
+    _edges_around_zero,
+    bar_chart,
+    histogram,
+    line_chart,
+    metric_diff,
+    stacked_bar,
+)
 
 
 def a_curve(n: int = 100, start: float = 100.0, growth: float = 0.001) -> pd.Series:
@@ -160,3 +172,140 @@ def test_a_metric_on_one_side_only_is_kept():
     assert rows["cagr"][2] is None
     assert rows["p_value"][1] is None
     assert rows["cagr"][3] is None
+
+
+# -- distribution, comparison, part-to-whole ------------------------------
+
+
+def test_a_histogram_puts_a_bin_boundary_exactly_on_zero() -> None:
+    """A bin straddling zero would hold winners and losers in one bar and paint
+    it whichever colour the midpoint happened to fall on."""
+    plot = histogram([-0.4, -0.1, 0.05, 0.3, 1.2], bins=8)
+    assert POLE_LOW in plot.svg
+    assert POLE_HIGH in plot.svg
+    edges = _edges_around_zero(-0.4, 1.2, 8)
+    assert any(abs(edge) < 1e-12 for edge in edges)
+
+
+def test_a_histogram_of_one_sided_data_uses_one_pole() -> None:
+    """All-positive returns have no negative half to draw."""
+    plot = histogram([0.1, 0.2, 0.35, 0.4], bins=4)
+    assert POLE_HIGH in plot.svg
+    assert POLE_LOW not in plot.svg
+
+
+def test_a_histogram_needs_two_points_to_be_a_distribution() -> None:
+    assert histogram([]).svg == ""
+    assert histogram([0.5]).svg == ""
+
+
+def test_a_histogram_bins_every_value_it_was_given() -> None:
+    """Counts must sum to the input, or the chart quietly drops observations."""
+    values = [-0.5, -0.2, -0.2, 0.0, 0.1, 0.9]
+    plot = histogram(values, bins=6)
+    counted = sum(int(title.rsplit(": ", 1)[1]) for title in _titles(plot.svg))
+    assert counted == len(values)
+
+
+def test_bars_past_the_threshold_take_the_status_colour_and_say_so() -> None:
+    """Colour never carries a status alone — the legend names it too."""
+    plot = bar_chart([("A.US", 0.02), ("B.US", 0.11)], threshold=0.03, threshold_label="3%")
+    assert STATUS_CRITICAL in plot.svg
+    assert plot.legend == (("at or below 3%", STATUS_CRITICAL),)
+
+
+def test_bars_below_the_threshold_need_no_legend() -> None:
+    """One series, nothing breaching: a legend box would restate the heading.
+
+    The threshold *line* stays in the status colour either way — it marks where
+    the danger is, which is worth drawing whether or not anything is there yet.
+    Only the bar fills are checked.
+    """
+    plot = bar_chart([("A.US", 0.2), ("B.US", 0.3)], threshold=0.03)
+    assert plot.legend == ()
+    assert f'fill="{STATUS_CRITICAL}"' not in plot.svg
+
+
+def test_a_part_to_whole_folds_its_tail_rather_than_inventing_a_hue() -> None:
+    """A generated ninth colour is indistinguishable from an existing one under
+    colour-vision deficiency, so the tail folds into one neutral segment."""
+    plot = stacked_bar([(f"S{i}.US", float(10 - i)) for i in range(8)])
+    labels = [label for label, _ in plot.legend]
+    assert len(plot.legend) == 3
+    assert labels[-1].startswith("other (6)")
+
+
+def test_a_part_to_whole_ignores_empty_and_negative_parts() -> None:
+    assert stacked_bar([("cash", 0.0)]).svg == ""
+    assert stacked_bar([]).svg == ""
+
+
+def test_chart_text_is_escaped() -> None:
+    """SVG is XML; a symbol or venue message can carry an ampersand."""
+    plot = bar_chart([("A&B <test>", 0.5)])
+    assert "A&amp;B &lt;test&gt;" in plot.svg
+    assert "<test>" not in plot.svg
+
+
+def _titles(svg: str) -> list[str]:
+    return re.findall(r"<title>(.*?)</title>", svg)
+
+
+def _viewbox(svg: str) -> tuple[int, int]:
+    match = re.search(r'viewBox="0 0 (\d+) (\d+)"', svg)
+    assert match is not None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _overflows(plot) -> list[str]:  # type: ignore[no-untyped-def]
+    """Anything drawn or written outside the box, measured rather than eyeballed.
+
+    The monospace stack makes a label's width a multiplication, so this can be
+    checked exactly instead of by opening the page — which is the only reason a
+    text-overflow assertion is worth making at all.
+    """
+    width, height = _viewbox(plot.svg)
+    problems: list[str] = []
+    for x, y in re.findall(
+        r'<(?:rect|line|text)[^>]*?\bx1?="([-\d.]+)"[^>]*?\by1?="([-\d.]+)"', plot.svg
+    ):
+        if not 0 <= float(x) <= width:
+            problems.append(f"x={x} outside 0..{width}")
+        if not 0 <= float(y) <= height:
+            problems.append(f"y={y} outside 0..{height}")
+    for x, anchor, text in re.findall(
+        r'<text x="([-\d.]+)"[^>]*?text-anchor="(\w+)"[^>]*?>([^<]*)</text>', plot.svg
+    ):
+        span = len(text) * 6.7
+        offset = span if anchor == "start" else span / 2
+        right = float(x) if anchor == "end" else float(x) + offset
+        if right > width + 0.5:
+            problems.append(f"{text!r} ends at {right:.0f} > {width}")
+    for x, text in re.findall(
+        r'<text x="([-\d.]+)"(?![^>]*text-anchor)[^>]*>([^<]*)</text>', plot.svg
+    ):
+        if float(x) + len(text) * 6.7 > width + 0.5:
+            problems.append(f"{text!r} overflows")
+    return problems
+
+
+def test_a_six_figure_value_label_stays_inside_the_chart() -> None:
+    """Found by measuring rather than by looking: a fixed 64px value gutter let
+    ``1,234,567.89`` run 11px past the right edge. Gutters are measured now."""
+    assert _overflows(bar_chart([("BRK-B.US", 1234567.89), ("X", 1.0)], fmt="{:,.2f}")) == []
+
+
+def test_a_long_symbol_does_not_push_the_plot_off_the_edge() -> None:
+    assert _overflows(bar_chart([("VERYLONGSYMBOL.US", 5.0), ("X", 1.0)])) == []
+
+
+def test_histograms_stay_inside_their_box() -> None:
+    assert _overflows(histogram([-0.09, -0.05, 0.02, 0.19, 0.88], fmt="{:.0%}")) == []
+    assert _overflows(histogram([612, -395, 46, 231, 113], fmt="{:+,.0f}")) == []
+
+
+def test_a_part_to_whole_is_only_as_tall_as_its_bar() -> None:
+    """The legend lives in the caption, so sizing the box for one left a band of
+    dead space under every part-to-whole chart."""
+    _, height = _viewbox(stacked_bar([("invested", 193.0), ("cash", 9.0)]).svg)
+    assert height <= 40

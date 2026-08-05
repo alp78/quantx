@@ -8,6 +8,7 @@ for a second database is that reporting failures stay reporting failures.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -445,3 +446,54 @@ def test_the_dashboard_cannot_write_to_the_metrics_database(tmp_path: Path) -> N
     assert view.cycles() == []
     assert view.trades() == []
     assert not (tmp_path / "absent.sqlite").exists()
+
+
+def test_the_book_page_draws_the_stop_chart_tightest_first(tmp_path: Path) -> None:
+    """The one chart that says what might happen tomorrow, ordered by urgency."""
+    store = MetricsStore(tmp_path / "metrics.sqlite")
+    store.record_cycle(a_cycle())
+    store.record_positions(
+        "20260805",
+        NOW,
+        [
+            PositionMetric(
+                symbol=Symbol(sym),
+                units=Decimal("1"),
+                entry_price=Decimal("100"),
+                stop=Decimal(stop),
+                high_water=Decimal("110"),
+                price=Decimal("100"),
+            )
+            for sym, stop in (("CW.US", "85"), ("PNW.US", "98"), ("ETR.US", "96"))
+        ],
+    )
+    body = a_client(tmp_path).get("/book").text
+    order = re.findall(r"<title>([A-Z.]+): ", body)
+    assert order[:3] == ["PNW.US", "ETR.US", "CW.US"]
+
+
+def test_the_book_page_marks_a_stop_inside_three_percent(tmp_path: Path) -> None:
+    """Colour never carries the warning alone — the legend spells it out."""
+    store = MetricsStore(tmp_path / "metrics.sqlite")
+    store.record_positions(
+        "20260805",
+        NOW,
+        [
+            PositionMetric(
+                symbol=Symbol("PNW.US"),
+                units=Decimal("1"),
+                entry_price=Decimal("100"),
+                stop=Decimal("98"),
+                high_water=Decimal("110"),
+                price=Decimal("100"),
+            )
+        ],
+    )
+    assert "at or below 3%" in a_client(tmp_path).get("/book").text
+
+
+def test_every_page_ships_the_table_sorter(tmp_path: Path) -> None:
+    """A table gains sorting by existing, not by opting in."""
+    client = a_client(tmp_path)
+    for path in ("/", "/book", "/metrics", "/trades", "/execution", "/funnel"):
+        assert 'th.setAttribute("aria-sort"' in client.get(path).text
