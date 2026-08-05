@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% set page = "execution" %}
+{% block title %}quant — execution{% endblock %}
+{% block body %}
+
+<h1>execution cost</h1>
+
+<p class="dim">
+  What the decision expected to pay, against what it actually paid. Positive is
+  worse than planned, on either side — paying above the reference on a buy and
+  receiving below it on a sell are the same loss. This gap is not in any
+  strategy parameter and is deducted from every trade before the strategy sees
+  a cent.
+</p>
+
+<div class="cards">
+  <div class="card">
+    <div class="label">orders settled</div>
+    <div class="value">{{ summary.n_settled }}</div>
+  </div>
+  <div class="card">
+    <div class="label">awaiting fill</div>
+    <div class="value {{ 'dim' if summary.n_open == 0 }}">{{ summary.n_open }}</div>
+  </div>
+  <div class="card">
+    <div class="label">mean</div>
+    <div class="value {{ 'bad' if summary.mean_bps > 50 }}">
+      {% if summary.measured %}{{ "%.0f" | format(summary.mean_bps) }} bps{% else %}<span class="dim">—</span>{% endif %}
+    </div>
+  </div>
+  <div class="card">
+    <div class="label">worst</div>
+    <div class="value {{ 'bad' if summary.worst_bps > 100 }}">
+      {% if summary.measured %}{{ "%.0f" | format(summary.worst_bps) }} bps{% else %}<span class="dim">—</span>{% endif %}
+    </div>
+  </div>
+  <div class="card">
+    <div class="label">total</div>
+    <div class="value {{ 'down' if summary.total_cash > 0 }}">{{ summary.total_cash | money }}</div>
+  </div>
+</div>
+
+{% if rows %}
+<table>
+  <tr>
+    <th>symbol</th><th>side</th><th>cycle</th><th class="num">qty</th>
+    <th class="num">planned</th><th class="num">filled</th>
+    <th class="num">gap</th><th class="num">cost</th><th>decided</th>
+  </tr>
+  {% for r in rows %}
+  <tr>
+    <td>{{ r.symbol }}</td>
+    <td class="dim">{{ r.side }}</td>
+    <td class="dim">{{ r.cycle_id }}</td>
+    <td class="num">{{ r.quantity }}</td>
+    <td class="num">{{ r.planned_price | money }}</td>
+    <td class="num">
+      {% if r.settled %}{{ r.fill_price | money }}{% else %}<span class="dim">resting</span>{% endif %}
+    </td>
+    <td class="num {{ 'down' if r.shortfall_bps and r.shortfall_bps > 0 else ('up' if r.shortfall_bps) }}">
+      {% if r.shortfall_bps is not none %}{{ "%+.0f" | format(r.shortfall_bps) }} bps{% else %}—{% endif %}
+    </td>
+    <td class="num {{ 'down' if r.shortfall_cash and r.shortfall_cash > 0 }}">
+      {% if r.shortfall_cash is not none %}{{ r.shortfall_cash | money }}{% else %}—{% endif %}
+    </td>
+    <td class="dim">{{ r.planned_at | when }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="empty">
+  Nothing recorded yet. An intent is written when a cycle decides to enter, and
+  the fill is stitched on by a later cycle — usually the next one, because this
+  system submits after the close and fills at the open.
+</p>
+{% endif %}
+
+{% endblock %}

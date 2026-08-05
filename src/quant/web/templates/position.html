@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% set page = "positions" %}
+{% block title %}quant — {{ symbol }}{% endblock %}
+{% block body %}
+
+<h1>{{ symbol }}</h1>
+
+<p class="dim">
+  One row per cycle this position was held. The stop is drawn against the mark
+  so the gap between them is readable directly — that gap is the whole question
+  a trend position asks each day.
+</p>
+
+{% if plot %}
+  {% include "_chart.html" %}
+{% endif %}
+
+<table>
+  <tr>
+    <th>at</th><th class="num">price</th><th class="num">stop</th>
+    <th class="num">high water</th><th class="num">room</th><th class="num">unrealised</th>
+  </tr>
+  {% for h in history %}
+  <tr>
+    <td class="dim">{{ h.at | when }}</td>
+    <td class="num">{{ h.price | money }}</td>
+    <td class="num">{{ h.stop | money }}</td>
+    <td class="num">{{ h.high_water | money }}</td>
+    <td class="num {{ 'bad' if h.stop_room is not none and h.stop_room < 0.03 }}">
+      {% if h.stop_room is not none %}{{ h.stop_room | pct }}{% else %}—{% endif %}
+    </td>
+    <td class="num {{ 'up' if h.unrealised and h.unrealised > 0 else ('down' if h.unrealised and h.unrealised < 0) }}">
+      {{ h.unrealised | money }}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+
+{% endblock %}

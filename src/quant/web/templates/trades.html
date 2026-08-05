@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% set page = "trades" %}
+{% block title %}quant — trades{% endblock %}
+{% block body %}
+
+<h1>closed trades</h1>
+
+<div class="cards">
+  <div class="card"><div class="label">trades</div><div class="value">{{ stats.n }}</div></div>
+  <div class="card">
+    <div class="label">won</div>
+    <div class="value">{{ stats.n_won }} <span class="dim">/ {{ stats.n }}</span></div>
+  </div>
+  <div class="card">
+    <div class="label">mean return</div>
+    <div class="value {{ 'up' if stats.mean_return > 0 else 'down' }}">{{ stats.mean_return | pct }}</div>
+  </div>
+  <div class="card">
+    <div class="label">best / worst</div>
+    <div class="value"><span class="up">{{ stats.best | pct }}</span> <span class="dim">/</span> <span class="down">{{ stats.worst | pct }}</span></div>
+  </div>
+  <div class="card">
+    <div class="label">mean hold</div>
+    <div class="value">{{ "%.0f" | format(stats.mean_days) }}<span class="dim">d</span></div>
+  </div>
+</div>
+
+<p class="dim">
+  Matched FIFO from the journal's own fills, so a partial close splits into more
+  than one row. MFE and MAE are the best and worst the trade ever looked while
+  open — the numbers that say whether a stop is too tight, and the reason a
+  daily snapshot of every position is kept.
+</p>
+
+{% if trades %}
+<table>
+  <tr>
+    <th>symbol</th><th class="num">qty</th><th class="num">entry</th><th class="num">exit</th>
+    <th class="num">P/L</th><th class="num">return</th><th class="num">held</th>
+    <th class="num">MFE</th><th class="num">MAE</th><th>closed</th>
+  </tr>
+  {% for t in trades %}
+  <tr>
+    <td><a href="/position/{{ t.symbol }}">{{ t.symbol }}</a></td>
+    <td class="num">{{ t.quantity }}</td>
+    <td class="num">{{ t.entry_price | money }}</td>
+    <td class="num">{{ t.exit_price | money }}</td>
+    <td class="num {{ 'up' if t.won else 'down' }}">{{ t.pnl | money }}</td>
+    <td class="num {{ 'up' if t.won else 'down' }}">{{ t.return_pct | pct }}</td>
+    <td class="num">{{ t.days_held }}d</td>
+    <td class="num up">{% if t.mfe is not none %}{{ t.mfe | pct }}{% else %}—{% endif %}</td>
+    <td class="num down">{% if t.mae is not none %}{{ t.mae | pct }}{% else %}—{% endif %}</td>
+    <td class="dim">{{ t.exit_at | when }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="empty">
+  Nothing has closed yet. A trend system holding for months takes a while to
+  produce its first row here, and that is the system working rather than a fault.
+</p>
+{% endif %}
+
+{% endblock %}

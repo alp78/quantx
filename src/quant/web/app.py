@@ -26,10 +26,12 @@ anything today, and nothing else:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
@@ -37,7 +39,9 @@ from fastapi.templating import Jinja2Templates
 from quant.config import settings
 from quant.research.runs import RunStore
 from quant.risk.kill_switch import KillSwitch
+from quant.types import Symbol
 from quant.web.chart import line_chart, metric_diff
+from quant.web.metrics import MetricsView
 from quant.web.queries import JournalView
 
 __all__ = ["create_app"]
@@ -49,6 +53,7 @@ def create_app(
     journal_path: Path | None = None,
     runs_root: Path | None = None,
     switch: KillSwitch | None = None,
+    metrics_path: Path | None = None,
 ) -> FastAPI:
     """Build the app.
 
@@ -56,6 +61,7 @@ def create_app(
     journal, rather than the app reaching for global settings at request time.
     """
     view = JournalView(journal_path or settings.state_dir / "orders.sqlite")
+    metrics = MetricsView(metrics_path or settings.state_dir / "metrics.sqlite")
     runs = RunStore(runs_root or settings.state_dir / "runs")
     limits = switch or KillSwitch.from_max_drawdown(settings.kill_switch_max_drawdown_pct / 100.0)
 
@@ -80,6 +86,7 @@ def create_app(
             positions=view.positions(),
             cycles=view.cycles(limit=5),
             unresolved=view.unresolved_orders(),
+            shortfall=metrics.shortfall_summary(),
             now=now,
         )
 
@@ -139,6 +146,8 @@ def create_app(
             rows=metric_diff(left.metrics, right.metrics),
         )
 
+    register_metrics_pages(app, page=page, metrics=metrics)
+
     @app.get("/health")
     def health() -> JSONResponse:
         """Machine-readable, for uptime checks and the Telegram digest.
@@ -161,7 +170,206 @@ def create_app(
         }
         return JSONResponse(payload, status_code=200 if report.ok else 503)
 
+    register_api(app, view=view, metrics=metrics, limits=limits)
     return app
+
+
+def register_metrics_pages(
+    app: FastAPI, *, page: Callable[..., HTMLResponse], metrics: MetricsView
+) -> None:
+    """The pages backed by ``state/metrics.sqlite`` rather than the journal.
+
+    Split out from :func:`create_app` for readability rather than for reuse —
+    it renders the same ``page`` closure, so health and navigation stay
+    identical to every other route.
+    """
+
+    @app.get("/metrics", response_class=HTMLResponse)
+    def metrics_page(request: Request) -> HTMLResponse:
+        """The equity curve, drawdown, and what execution has cost."""
+        return page(
+            request,
+            "metrics.html",
+            rows=metrics.cycles(limit=60),
+            shortfall=metrics.shortfall_summary(),
+            stats=metrics.trade_stats(),
+            equity_plot=_plot({"equity": metrics.equity_curve()}, log=False),
+            drawdown_plot=_plot({"drawdown": metrics.drawdown_curve()}, log=False, normalise=False),
+        )
+
+    @app.get("/trades", response_class=HTMLResponse)
+    def trades_page(request: Request) -> HTMLResponse:
+        return page(request, "trades.html", trades=metrics.trades(), stats=metrics.trade_stats())
+
+    @app.get("/execution", response_class=HTMLResponse)
+    def execution_page(request: Request) -> HTMLResponse:
+        """Planned price against realised fill — the cost nothing else reports."""
+        return page(
+            request, "execution.html", rows=metrics.shortfall(), summary=metrics.shortfall_summary()
+        )
+
+    @app.get("/funnel", response_class=HTMLResponse)
+    def funnel_page(request: Request) -> HTMLResponse:
+        """Why candidates did not become entries."""
+        return page(request, "funnel.html", rows=metrics.funnels())
+
+    @app.get("/position/{symbol}", response_class=HTMLResponse)
+    def position_detail(request: Request, symbol: str) -> HTMLResponse:
+        history = metrics.position_history(Symbol(symbol))
+        if not history:
+            raise HTTPException(status_code=404, detail=f"no history for {symbol}")
+        series = {
+            "price": [(h["at"], float(h["price"])) for h in history if h["price"] is not None],
+            "stop": [(h["at"], float(h["stop"])) for h in history],
+        }
+        return page(
+            request,
+            "position.html",
+            symbol=symbol,
+            history=list(reversed(history)),
+            plot=_plot(series, log=False, normalise=False),
+        )
+
+
+def register_api(
+    app: FastAPI, *, view: JournalView, metrics: MetricsView, limits: KillSwitch
+) -> None:
+    """The connector: JSON for anything that is not a browser.
+
+    A phone widget, a spreadsheet, a notebook, an uptime monitor. Read-only like
+    everything else here — these are the same views the pages render, without
+    the HTML, and they exist so that wanting the numbers somewhere else never
+    becomes a reason to give this process write access.
+    """
+
+    @app.get("/api/summary")
+    def api_summary() -> JSONResponse:
+        report = view.health(switch=limits)
+        shortfall = metrics.shortfall_summary()
+        stats = metrics.trade_stats()
+        return JSONResponse(
+            {
+                "ok": report.ok,
+                "problems": report.problems,
+                "equity": _num(report.equity),
+                "peak_equity": _num(report.peak_equity),
+                "drawdown": round(report.drawdown, 6),
+                "state": report.state.name,
+                "positions": report.n_positions,
+                "unresolved_orders": report.unresolved_orders,
+                "last_cycle": report.last_cycle.cycle_id if report.last_cycle else None,
+                "execution": {
+                    "settled": shortfall.n_settled,
+                    "open": shortfall.n_open,
+                    "mean_bps": round(shortfall.mean_bps, 2),
+                    "worst_bps": round(shortfall.worst_bps, 2),
+                    "total_cash": _num(shortfall.total_cash),
+                },
+                "trades": {
+                    "n": stats.n,
+                    "win_rate": round(stats.win_rate, 4),
+                    "mean_return": round(stats.mean_return, 6),
+                    "total_pnl": _num(stats.total_pnl),
+                    "mean_days": round(stats.mean_days, 1),
+                    # Stated in the payload, not just on the page: a consumer
+                    # that plots a win rate off four trades should be able to
+                    # see that it is four trades.
+                    "enough_to_infer": stats.enough_to_infer,
+                },
+            }
+        )
+
+    @app.get("/api/equity")
+    def api_equity() -> JSONResponse:
+        return JSONResponse(
+            [{"at": at.isoformat(), "equity": value} for at, value in metrics.equity_curve()]
+        )
+
+    @app.get("/api/positions")
+    def api_positions() -> JSONResponse:
+        now = datetime.now(UTC)
+        return JSONResponse(
+            [
+                {
+                    "symbol": str(p.symbol),
+                    "units": str(p.units),
+                    "entry_price": str(p.entry_price),
+                    "stop": str(p.stop),
+                    "high_water": str(p.high_water),
+                    "stop_distance": round(p.stop_distance, 6),
+                    "days_held": p.days_held(now),
+                }
+                for p in view.positions()
+            ]
+        )
+
+    @app.get("/api/trades")
+    def api_trades() -> JSONResponse:
+        return JSONResponse(
+            [
+                {
+                    "symbol": str(t.symbol),
+                    "quantity": str(t.quantity),
+                    "entry_at": t.entry_at.isoformat(),
+                    "exit_at": t.exit_at.isoformat(),
+                    "entry_price": str(t.entry_price),
+                    "exit_price": str(t.exit_price),
+                    "pnl": str(t.pnl),
+                    "return_pct": round(t.return_pct, 6),
+                    "days_held": t.days_held,
+                    "mfe": t.mfe,
+                    "mae": t.mae,
+                }
+                for t in metrics.trades()
+            ]
+        )
+
+    @app.get("/api/cycles")
+    def api_cycles() -> JSONResponse:
+        return JSONResponse(
+            [
+                {
+                    "cycle_id": c.cycle_id,
+                    "at": c.observed_at.isoformat(),
+                    "equity": _num(c.equity),
+                    "drawdown": round(c.drawdown, 6),
+                    "state": c.state,
+                    "positions": c.n_positions,
+                    "entries": c.n_entries,
+                    "exits": c.n_exits,
+                    "submitted": c.n_submitted,
+                    "failed": c.n_failed,
+                    "panel_last_bar": c.panel_last_bar,
+                    "duration_ms": c.duration_ms,
+                    "outcome": c.outcome,
+                    "halted": c.halted,
+                }
+                for c in metrics.cycles()
+            ]
+        )
+
+
+def _num(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
+def _plot(
+    series: dict[str, list[tuple[datetime, float]]], *, log: bool = True, normalise: bool = True
+) -> Any:
+    """Turn plain (time, value) pairs into a chart, or nothing.
+
+    Returns ``None`` rather than an empty axis when there is not enough history
+    to draw — one point is not a line, and a chart with a single dot on it
+    invites reading a trend into one observation.
+    """
+    curves = {
+        label: pd.Series([v for _, v in points], index=pd.DatetimeIndex([t for t, _ in points]))
+        for label, points in series.items()
+        if len(points) >= 2
+    }
+    if not curves:
+        return None
+    return line_chart(curves, log=log, normalise=normalise)
 
 
 def _money(value: Any) -> str:

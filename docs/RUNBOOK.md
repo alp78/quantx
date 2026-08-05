@@ -71,8 +71,27 @@ laid out for reading. It is **read-only and cannot place an order**, so nothing
 on it can make a situation worse; if the two ever disagree, `status.py` and the
 journal are the truth and the dashboard has a bug.
 
+| Page | Answers |
+|---|---|
+| `/` | Does anything need attention right now |
+| `/positions` | What is held and how close each stop is |
+| `/metrics` | Equity, drawdown, and every cycle that has run |
+| `/trades` | Closed round trips, with MFE and MAE |
+| `/execution` | What each fill cost against the price the decision assumed |
+| `/funnel` | Why candidates did not become entries |
+| `/cycles`, `/runs` | Per-cycle orders, and research runs |
+
 `GET /health` is the same information as JSON, answering 503 when anything
-needs attention.
+needs attention. `/api/summary`, `/api/equity`, `/api/positions`, `/api/trades`
+and `/api/cycles` serve the same views to anything that is not a browser — a
+phone widget, a spreadsheet, a notebook. All read-only, all localhost.
+
+**`/execution` is the page with a number nobody else reports.** The gap between
+the price a decision assumed and the price it actually paid is deducted from
+every trade before the strategy sees a cent, and it is not a parameter you can
+tune. Measured on the first live submission it was 2.5% — larger than anything
+in the system. If `mean bps` climbs, the cause is upstream: stale bars, a late
+cycle, or a market that gaps.
 
 Read it in this order:
 
@@ -298,8 +317,8 @@ next cycle handles whatever accumulated.
 
 ## 6. Backups
 
-`state/` is the only irreplaceable directory. `data/` can be re-downloaded and
-the code is in git.
+`state/orders.sqlite` is the only irreplaceable file. `data/` can be
+re-downloaded and the code is in git.
 
 ```bash
 sqlite3 state/orders.sqlite ".backup 'state/orders.backup.sqlite'"
@@ -307,6 +326,17 @@ sqlite3 state/orders.sqlite ".backup 'state/orders.backup.sqlite'"
 
 Use `.backup`, not `cp` — copying a SQLite file while it is being written can
 capture a torn page. This is safe to run while the system is live.
+
+`state/metrics.sqlite` sits beside it and is **not** in the same category. It is
+observability — the equity curve, execution cost, closed trades — and it is
+deliberately a separate database so that nothing reporting-related can share a
+transaction with the order journal. Losing it costs history, not money, and the
+trade table can be re-derived from the journal's fills. Back it up if you want
+the charts; do not let it complicate backing up the journal.
+
+The same separation is why every metrics write is wrapped and swallowed. A
+failure logs `metrics: ... failed — trading is unaffected` and the cycle
+continues. If you ever want it off entirely, `--no-metrics`.
 
 ---
 

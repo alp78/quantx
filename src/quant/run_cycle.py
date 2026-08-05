@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -41,16 +42,25 @@ from quant.data.store import BarStore
 from quant.execution.alpaca import MAX_FRACTIONAL_DECIMALS, AlpacaBroker
 from quant.execution.broker import Broker
 from quant.execution.cycle import TradingCycle, target_to_orders
+from quant.execution.ids import client_order_id
 from quant.execution.journal import OrderJournal
 from quant.execution.paper import PaperBroker
 from quant.execution.plan import Plan, SystemPlanner, rules_for
 from quant.notify.telegram import TelegramNotifier, format_digest
+from quant.ops.metrics import (
+    CycleMetrics,
+    MetricsStore,
+    ShortfallRow,
+    positions_from_state,
+    record,
+)
+from quant.ops.trades import closed_trades
 from quant.research.panel import Panel
 from quant.research.portfolio import PortfolioStrategy
 from quant.risk.kill_switch import KillSwitch
 from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
 from quant.strategies.targets import PositionState, StopPolicy
-from quant.types import Symbol, Timeframe
+from quant.types import OrderSide, Symbol, Timeframe
 
 __all__ = [
     "FRACTIONAL_LOT",
@@ -488,6 +498,160 @@ def save_stop_state(
     )
 
 
+def open_metrics(args: argparse.Namespace) -> MetricsStore | None:
+    """The observability database, in its own file — never the journal's.
+
+    Failing to open it must not stop a cycle, so even the constructor is
+    guarded: a full disk or a read-only state directory should degrade the
+    charts, not the trading.
+    """
+    if args.no_metrics:
+        return None
+    try:
+        return MetricsStore(args.state_dir / "metrics.sqlite")
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("metrics disabled: {}", exc)
+        return None
+
+
+def record_metrics(
+    store: MetricsStore | None,
+    *,
+    cycle_id: str,
+    started: datetime,
+    args: argparse.Namespace,
+    report: Any,
+    plan: Plan | None,
+    panel: Panel | None,
+    journal: OrderJournal,
+    broker: Broker,
+    calendar: Sequence[datetime],
+) -> None:
+    """Write everything this run observed to the metrics database.
+
+    Called after the cycle has committed and the digest has been decided, and
+    every write is wrapped by :func:`~quant.ops.metrics.record`, which swallows.
+    The ordering is the contract: **trading first, reporting second, and
+    reporting can never take trading down with it.**
+    """
+    if store is None:
+        return
+    at = datetime.now(UTC)
+    positions = broker.get_positions()
+    book = journal.positions(calendar=calendar) if calendar else {}
+    # Marked at the decision bar's close, **not** at `Position.avg_price` —
+    # that field is the venue's average *entry*, so using it would make every
+    # unrealised P/L read as zero and every stop look equidistant forever. The
+    # close is also the price this system actually decides on, so a mark taken
+    # anywhere else would disagree with the stop it is being compared to.
+    prices = _marks(panel, book)
+
+    record(
+        store,
+        "cycle",
+        lambda: store.record_cycle(
+            CycleMetrics(
+                cycle_id=cycle_id,
+                observed_at=at,
+                venue=broker.name,
+                system=getattr(args, "system", ""),
+                equity=broker.get_equity(),
+                cash=broker.get_cash(),
+                peak_equity=journal.peak_equity(),
+                drawdown=report.kill_switch.drawdown,
+                state=report.kill_switch.state.name,
+                n_positions=len(positions),
+                n_targets=len(plan.targets) if plan else 0,
+                n_exits=len(plan.exits) if plan else 0,
+                n_entries=len(plan.entries) if plan else 0,
+                n_submitted=len(report.submitted),
+                n_failed=len(report.failed),
+                n_cancelled=len(report.cancelled),
+                panel_symbols=panel.n_symbols if panel else 0,
+                panel_bars=panel.n_bars if panel else 0,
+                panel_last_bar=f"{panel.index[-1]:%Y-%m-%d}" if panel is not None else None,
+                duration_ms=int((at - started).total_seconds() * 1000),
+                outcome="ok" if report.ok else "problem",
+                halted=report.halted,
+            )
+        ),
+    )
+
+    record(
+        store,
+        "positions",
+        lambda: store.record_positions(cycle_id, at, positions_from_state(book, prices)),
+    )
+
+    if plan is not None:
+        record(store, "funnel", lambda: store.record_funnel(cycle_id, at, plan.funnel))
+        # The planned price per entry, keyed by the same deterministic id the
+        # order carries. `reference_price` is the close the size was computed
+        # from, which is the only honest baseline for what execution cost.
+        intents = [
+            ShortfallRow(
+                client_order_id=str(
+                    client_order_id(cycle_id, args.system, entry.symbol, OrderSide.BUY)
+                ),
+                cycle_id=cycle_id,
+                symbol=entry.symbol,
+                side=OrderSide.BUY.value,
+                quantity=Decimal(str(entry.units)),
+                planned_price=Decimal(str(entry.reference_price)),
+                planned_at=at,
+            )
+            for entry in plan.entries
+            if entry.reference_price > 0
+        ]
+        record(store, "intents", lambda: store.record_intents(intents))
+
+    # Stitch fills onto whatever intents are still open — including intents
+    # recorded days ago, which is the normal case for a system that submits
+    # after the close and fills at the next open.
+    fills = {
+        str(r.client_order_id): (r.avg_fill_price, r.updated_at)
+        for r in journal.filled()
+        if r.avg_fill_price is not None and r.avg_fill_price > 0
+    }
+    record(store, "shortfall", lambda: _log_settled(store.settle_fills(fills)))
+
+    def _trades() -> None:
+        rows = []
+        for trade in closed_trades(args.state_dir / "orders.sqlite"):
+            mfe, mae = store.excursions(trade.symbol, trade.entry_at, trade.exit_at)
+            rows.append(trade.as_row(mfe=mfe, mae=mae))
+        if rows:
+            store.record_trades(rows)
+
+    record(store, "trades", _trades)
+
+
+def _marks(panel: Panel | None, book: Mapping[Symbol, PositionState]) -> dict[Symbol, Decimal]:
+    """Last close per held symbol, as a mark.
+
+    A symbol absent from the panel — delisted, or filtered out of the universe
+    since entry — yields no mark rather than a stale one. The row is still
+    written; the missing price is itself worth seeing.
+    """
+    if panel is None or panel.n_bars == 0:
+        return {}
+    last = panel.close.iloc[-1]
+    marks: dict[Symbol, Decimal] = {}
+    for symbol in book:
+        if symbol not in last.index:
+            continue
+        value = last[symbol]
+        if pd.isna(value) or value <= 0:
+            continue
+        marks[symbol] = Decimal(str(value))
+    return marks
+
+
+def _log_settled(count: int) -> None:
+    if count:
+        logger.info("metrics: {} order(s) settled against their planned price", count)
+
+
 def plan_targets(
     strategy: PortfolioStrategy,
     panel: Panel,
@@ -594,6 +758,13 @@ def build_parser() -> argparse.ArgumentParser:
         "switch blind until a new peak is set.",
     )
     parser.add_argument("--dry-run", action="store_true", help="decide but do not send")
+    parser.add_argument(
+        "--no-metrics",
+        action="store_true",
+        help="skip the observability write to state/metrics.sqlite. Trading is "
+        "identical either way; this exists so a rehearsal against a scratch "
+        "state directory does not leave a half-populated history behind.",
+    )
     return parser
 
 
@@ -660,6 +831,8 @@ def _run(args: argparse.Namespace) -> int:
     broker = build_broker(args.venue, args.state_dir)
     journal = OrderJournal(args.state_dir / "orders.sqlite")
     switch = KillSwitch.from_max_drawdown(settings.kill_switch_max_drawdown_pct / 100.0)
+
+    metrics = open_metrics(args)
     lot = venue_lot_size(args.venue)
     cycle = TradingCycle(
         journal=journal,
@@ -695,6 +868,7 @@ def _run(args: argparse.Namespace) -> int:
     # while the cycle liquidated would be the more dangerous kind of wrong.
     targets = {} if halted is not None else load_targets(args.targets)
     plan: Plan | None = None
+    panel: Panel | None = None
     planned_state: dict[Symbol, PositionState] | None = None
     calendar: list[datetime] = []
     if args.strategy and halted is None:
@@ -754,6 +928,21 @@ def _run(args: argparse.Namespace) -> int:
 
     if planned_state is not None:
         save_stop_state(journal, broker, planned_state, calendar=calendar)
+
+    # Last, and deliberately after the stop state is durable: this is the only
+    # step whose failure is allowed to be invisible.
+    record_metrics(
+        metrics,
+        cycle_id=cycle_id,
+        started=now,
+        args=args,
+        report=report,
+        plan=plan,
+        panel=panel,
+        journal=journal,
+        broker=broker,
+        calendar=calendar,
+    )
 
     notify(format_digest(report, equity=f"{broker.get_equity():,.2f}"))
     return 0 if report.ok else 1

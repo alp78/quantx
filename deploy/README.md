@@ -80,8 +80,15 @@ Then <http://127.0.0.1:8000>.
 It is a separate unit from `quant.service` on purpose. The dashboard is a
 long-running reader; the cycle is a one-shot writer. Stopping, restarting or
 crashing the dashboard has no effect on trading, and it has no `ReadWritePaths`
-at all — it opens the journal `mode=ro`, and the sandbox enforces the same
+at all — it opens both databases `mode=ro`, and the sandbox enforces the same
 thing independently of the code.
+
+That read-only property is also why the front page polls `/api/summary` instead
+of the page being pushed to. There is no websocket and no write path, so the
+worst a stuck browser tab can do is issue a GET every thirty seconds. If the
+poll fails the page says so rather than leaving the last good numbers on screen
+— a dead dashboard that still looks healthy is the failure worth designing
+against.
 
 `IPAddressDeny=any` with `IPAddressAllow=localhost` means the unit cannot reach
 the network even if something in it tried. **Do not** change `--host` to expose

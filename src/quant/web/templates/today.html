@@ -3,6 +3,7 @@
 {% block title %}quant — today{% endblock %}
 {% block body %}
 
+<div id="banner">
 {% if health.ok %}
   <div class="banner ok">Nothing needs attention.</div>
 {% else %}
@@ -11,27 +12,28 @@
     <ul>{% for problem in health.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
   </div>
 {% endif %}
+</div>
 
 <div class="cards">
   <div class="card">
     <div class="label">equity</div>
-    <div class="value">{{ health.equity | money }}</div>
+    <div class="value" id="m-equity">{{ health.equity | money }}</div>
   </div>
   <div class="card">
     <div class="label">drawdown</div>
-    <div class="value {{ 'bad' if health.state.name != 'NORMAL' else '' }}">
+    <div class="value {{ 'bad' if health.state.name != 'NORMAL' else '' }}" id="m-drawdown">
       {{ health.drawdown | pct }}
     </div>
   </div>
   <div class="card">
     <div class="label">kill switch</div>
-    <div class="value {{ 'ok' if health.state.name == 'NORMAL' else 'bad' }}">
+    <div class="value {{ 'ok' if health.state.name == 'NORMAL' else 'bad' }}" id="m-state">
       {{ health.state.name }}
     </div>
   </div>
   <div class="card">
     <div class="label">positions</div>
-    <div class="value">{{ health.n_positions }}</div>
+    <div class="value" id="m-positions">{{ health.n_positions }}</div>
   </div>
   <div class="card">
     <div class="label">last cycle</div>
@@ -43,7 +45,20 @@
       {% else %}<span class="dim">never</span>{% endif %}
     </div>
   </div>
+  <div class="card">
+    <div class="label">execution cost</div>
+    <div class="value">
+      {% if shortfall.measured %}
+        <a href="/execution">{{ "%.0f" | format(shortfall.mean_bps) }} bps</a>
+      {% else %}<span class="dim">—</span>{% endif %}
+    </div>
+  </div>
 </div>
+
+<p class="dim" id="freshness">
+  Refreshed just now. This system decides once a day on daily bars, so the
+  numbers below move at the open and when a cycle runs — not tick by tick.
+</p>
 
 <h2>book</h2>
 {% if positions %}
@@ -103,5 +118,55 @@
   {% endfor %}
 </table>
 {% else %}<p class="empty">No cycle has run yet.</p>{% endif %}
+
+<script>
+// Poll the same JSON the connector serves, so the page reflects the journal
+// without a reload. No framework and no build step: this is one fetch and six
+// assignments, and the alternative is a toolchain to render a table.
+//
+// It updates the banner and the cards only. Tables are left alone on purpose —
+// rewriting rows underneath someone who is reading them is worse than stale.
+(function () {
+  var last = document.getElementById("freshness");
+  function paint(d) {
+    document.getElementById("m-equity").textContent =
+      d.equity === null ? "—" : d.equity.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    document.getElementById("m-drawdown").textContent = (d.drawdown * 100).toFixed(1) + "%";
+    document.getElementById("m-positions").textContent = d.positions;
+    var state = document.getElementById("m-state");
+    state.textContent = d.state;
+    state.className = "value " + (d.state === "NORMAL" ? "ok" : "bad");
+    var banner = document.getElementById("banner");
+    if (d.ok) {
+      banner.innerHTML = '<div class="banner ok">Nothing needs attention.</div>';
+    } else {
+      var items = d.problems.map(function (p) {
+        var li = document.createElement("li");
+        li.textContent = p;                     // textContent, not innerHTML:
+        return li.outerHTML;                    // a problem string can contain
+      }).join("");                              // a symbol or a venue message.
+      banner.innerHTML =
+        '<div class="banner bad"><strong>' + d.problems.length +
+        " thing(s) need attention</strong><ul>" + items + "</ul></div>";
+    }
+    last.textContent = "Refreshed " + new Date().toLocaleTimeString() +
+      ". This system decides once a day on daily bars, so these numbers move at " +
+      "the open and when a cycle runs — not tick by tick.";
+  }
+  function tick() {
+    fetch("/api/summary", {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(paint)
+      .catch(function () {
+        // A failed poll must read as a failed poll. Leaving the last good
+        // numbers on screen with no warning is how a dead dashboard looks
+        // exactly like a healthy one.
+        last.textContent = "Lost contact with the server at " +
+          new Date().toLocaleTimeString() + " — the numbers above are stale.";
+      });
+  }
+  setInterval(tick, 30000);
+})();
+</script>
 
 {% endblock %}

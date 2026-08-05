@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% set page = "funnel" %}
+{% block title %}quant — funnel{% endblock %}
+{% block body %}
+
+<h1>why candidates did not become entries</h1>
+
+<p class="dim">
+  "No entries" is ambiguous: a quiet market and a misconfiguration look
+  identical from the outside, and three separate defects have hidden here
+  already. <code>below_one_lot</code> is the column that means a fault rather
+  than a market state — it fires for every candidate at once when the lot size
+  does not suit the account size.
+</p>
+
+{% if rows %}
+<table>
+  <tr>
+    <th>cycle</th><th class="num">ranked</th><th class="num">slots</th><th class="num">taken</th>
+    <th class="num">held</th><th class="num">exiting</th><th class="num">no quote</th>
+    <th class="num">no stop</th><th class="num">untradeable</th>
+    <th class="num">below lot</th><th>starved</th>
+  </tr>
+  {% for r in rows %}
+  <tr>
+    <td><a href="/cycle/{{ r.cycle_id }}">{{ r.cycle_id }}</a></td>
+    <td class="num">{{ r.ranked }}</td>
+    <td class="num">{{ r.slots_free }}</td>
+    <td class="num {{ 'ok' if r.taken }}">{{ r.taken }}</td>
+    <td class="num dim">{{ r.already_held }}</td>
+    <td class="num dim">{{ r.already_exiting }}</td>
+    <td class="num dim">{{ r.no_quote }}</td>
+    <td class="num dim">{{ r.no_usable_stop }}</td>
+    <td class="num dim">{{ r.untradeable }}</td>
+    <td class="num {{ 'bad' if r.below_one_lot }}">{{ r.below_one_lot }}</td>
+    <td>
+      {% if r.starved_by_lot_size %}<span class="bad">lot size</span>
+      {% elif r.no_cash %}<span class="warn">no cash</span>
+      {% else %}<span class="dim">—</span>{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="empty">Nothing recorded yet — this fills up from the next cycle that runs a strategy.</p>
+{% endif %}
+
+{% endblock %}

@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% set page = "metrics" %}
+{% block title %}quant — metrics{% endblock %}
+{% block body %}
+
+<h1>metrics</h1>
+
+<div class="cards">
+  <div class="card">
+    <div class="label">closed trades</div>
+    <div class="value">{{ stats.n }}</div>
+  </div>
+  <div class="card">
+    <div class="label">win rate</div>
+    <div class="value {{ 'dim' if not stats.enough_to_infer }}">{{ stats.win_rate | pct }}</div>
+  </div>
+  <div class="card">
+    <div class="label">realised P/L</div>
+    <div class="value {{ 'up' if stats.total_pnl > 0 else ('down' if stats.total_pnl < 0 else '') }}">
+      {{ stats.total_pnl | money }}
+    </div>
+  </div>
+  <div class="card">
+    <div class="label">execution cost</div>
+    <div class="value {{ 'bad' if shortfall.mean_bps > 50 }}">
+      {% if shortfall.measured %}{{ "%.0f" | format(shortfall.mean_bps) }} bps{% else %}<span class="dim">—</span>{% endif %}
+    </div>
+  </div>
+  <div class="card">
+    <div class="label">cycles recorded</div>
+    <div class="value">{{ rows | length }}</div>
+  </div>
+</div>
+
+{% if not stats.enough_to_infer and stats.n > 0 %}
+<div class="banner">
+  <span class="dim">
+    {{ stats.n }} closed trade(s). A ten-slot system holding for months produces a
+    few dozen a year, so these statistics are descriptive, not predictive — treat
+    the win rate as noise until there are at least 30.
+  </span>
+</div>
+{% endif %}
+
+<h2>equity</h2>
+{% if equity_plot %}
+  {% with plot = equity_plot %}{% include "_chart.html" %}{% endwith %}
+{% else %}
+  <p class="empty">Not enough history to draw. Two cycles are needed for a line.</p>
+{% endif %}
+
+<h2>drawdown against peak</h2>
+{% if drawdown_plot %}
+  {% with plot = drawdown_plot %}{% include "_chart.html" %}{% endwith %}
+{% else %}
+  <p class="empty">Not enough history to draw.</p>
+{% endif %}
+
+<h2>cycle history</h2>
+{% if rows %}
+<table>
+  <tr>
+    <th>cycle</th><th>at</th><th class="num">equity</th><th class="num">drawdown</th>
+    <th>state</th><th class="num">held</th><th class="num">in</th><th class="num">out</th>
+    <th class="num">sent</th><th>last bar</th><th class="num">took</th><th>outcome</th>
+  </tr>
+  {% for r in rows %}
+  <tr>
+    <td><a href="/cycle/{{ r.cycle_id }}">{{ r.cycle_id }}</a></td>
+    <td class="dim">{{ r.observed_at | when }}</td>
+    <td class="num">{{ r.equity | money }}</td>
+    <td class="num {{ 'bad' if r.drawdown > 0.05 }}">{{ r.drawdown | pct }}</td>
+    <td class="{{ 'ok' if r.state == 'NORMAL' else 'bad' }}">{{ r.state }}</td>
+    <td class="num">{{ r.n_positions }}</td>
+    <td class="num">{{ r.n_entries }}</td>
+    <td class="num">{{ r.n_exits }}</td>
+    <td class="num">{{ r.n_submitted }}</td>
+    <td class="dim">{{ r.panel_last_bar or '—' }}</td>
+    <td class="num dim">{{ r.duration_ms }}ms</td>
+    <td class="{{ 'ok' if r.ok else 'bad' }}">{{ r.halted or r.outcome }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="empty">
+  No cycle has recorded metrics yet. This fills up from the next run —
+  nothing backfills, because the prices a past decision saw are gone.
+</p>
+{% endif %}
+
+{% endblock %}
