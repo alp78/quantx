@@ -1,0 +1,53 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   Light Theme — selected, not an inversion
+   ═══════════════════════════════════════════════════════════════════════
+   Every colour is re-picked for the light surface rather than flipped.
+   An automatic inversion puts mid-tone hues below 3:1 on white, which is
+   exactly where a chart stops being readable.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --surface-0: #F7F8FA;
+  --surface-1: #FFFFFF;
+  --surface-2: #F1F3F7;
+  --surface-3: #E6E9EF;
+  --surface-overlay: #FFFFFF;
+
+  --text-primary:   #0F172A;
+  --text-secondary: #475569;
+  --text-muted:     #64748B;
+  --text-disabled:  #94A3B8;
+
+  --border-subtle:  #EDF0F4;
+  --border-default: #DDE2EA;
+  --border-strong:  #C3CBD8;
+
+  --color-positive:    #047857;
+  --color-positive-bg: rgba(4, 120, 87, 0.08);
+  --color-negative:    #B91C1C;
+  --color-negative-bg: rgba(185, 28, 28, 0.08);
+  --color-warning:     #B45309;
+  --color-warning-bg:  rgba(180, 83, 9, 0.08);
+  --color-neutral:     #64748B;
+  --color-info:        #1D4ED8;
+  --color-info-bg:     rgba(29, 78, 216, 0.08);
+
+  --accent-primary:   #2563EB;
+  --accent-secondary: #1D4ED8;
+
+  --grid-line: #EDF0F4;
+  --axis-line: #DDE2EA;
+
+  /* Chart slots re-stepped for the light surface. */
+  --series-1: #2A78D6;
+  --series-2: #EB6834;
+  --series-3: #1BAF7A;
+  --pole-low:  #D1495B;
+  --pole-high: #2A78D6;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 2px 8px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 8px 24px rgba(15, 23, 42, 0.12);
+}

@@ -34,7 +34,7 @@ from typing import Any
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
 from quant.config import settings
@@ -42,10 +42,11 @@ from quant.research.runs import RunStore
 from quant.risk.kill_switch import KillSwitch
 from quant.types import Symbol
 from quant.web.chart import bar_chart, histogram, line_chart, metric_diff, stacked_bar
+from quant.web.instrument import InstrumentReader
 from quant.web.metrics import MetricsView
 from quant.web.queries import JournalView
 
-__all__ = ["create_app"]
+__all__ = ["create_app", "mount_spa"]
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 
@@ -55,6 +56,7 @@ def create_app(
     runs_root: Path | None = None,
     switch: KillSwitch | None = None,
     metrics_path: Path | None = None,
+    parquet_dir: Path | None = None,
 ) -> FastAPI:
     """Build the app.
 
@@ -64,6 +66,10 @@ def create_app(
     view = JournalView(journal_path or settings.state_dir / "orders.sqlite")
     metrics = MetricsView(metrics_path or settings.state_dir / "metrics.sqlite")
     runs = RunStore(runs_root or settings.state_dir / "runs")
+    instruments = InstrumentReader(
+        parquet_dir or settings.parquet_dir,
+        journal_path or settings.state_dir / "orders.sqlite",
+    )
     limits = switch or KillSwitch.from_max_drawdown(settings.kill_switch_max_drawdown_pct / 100.0)
 
     app = FastAPI(title="quant", docs_url=None, redoc_url=None)
@@ -171,8 +177,52 @@ def create_app(
         }
         return JSONResponse(payload, status_code=200 if report.ok else 503)
 
-    register_api(app, view=view, metrics=metrics, limits=limits)
+    register_api(app, view=view, metrics=metrics, limits=limits, instruments=instruments)
+    mount_spa(app)
     return app
+
+
+#: Where ``npm run build`` in ``frontend/`` puts the compiled SPA.
+SPA_BUILD = Path(__file__).resolve().parents[3] / "frontend" / "build"
+
+
+def mount_spa(app: FastAPI, build: Path | None = None) -> bool:
+    """Serve the built SvelteKit app from this same process, if it exists.
+
+    One process, not two. A separate Node server would double what has to be
+    running for the dashboard to work on a box whose actual job is the trading
+    cycle, and the SPA is static files — it needs a file server, not a runtime.
+
+    Absent build directory is not an error: the Jinja2 pages above still serve
+    the whole dashboard, so a clone that has never run ``npm install`` gets a
+    working system rather than a stack trace. That fallback is the reason the
+    server-rendered pages are kept rather than deleted.
+    """
+    root = (build or SPA_BUILD).resolve()
+    index = root / "index.html"
+    if not index.is_file():
+        return False
+
+    # Served under /app rather than at /, so the server-rendered pages keep
+    # working and the two can be compared while the SPA is still new.
+    #
+    # One route rather than a StaticFiles mount: a mount shadows every path
+    # beneath it, so `/app/inspect` — a client-side route with no file behind
+    # it — would 404 on a hard refresh instead of returning the shell.
+    @app.get("/app", include_in_schema=False)
+    @app.get("/app/{path:path}", include_in_schema=False)
+    def spa(path: str = "") -> FileResponse:
+        candidate = (root / path).resolve()
+        # The path comes from the URL, so it has to be proved to be inside the
+        # build directory before anything is opened. Without this, `..` segments
+        # would let a GET read any file the process can — and this process can
+        # read the order journal and .env.
+        inside = candidate == root or root in candidate.parents
+        if inside and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(index)
+
+    return True
 
 
 def register_metrics_pages(
@@ -301,7 +351,12 @@ def register_metrics_pages(
 
 
 def register_api(
-    app: FastAPI, *, view: JournalView, metrics: MetricsView, limits: KillSwitch
+    app: FastAPI,
+    *,
+    view: JournalView,
+    metrics: MetricsView,
+    limits: KillSwitch,
+    instruments: InstrumentReader,
 ) -> None:
     """The connector: JSON for anything that is not a browser.
 
@@ -392,6 +447,36 @@ def register_api(
                 for t in metrics.trades()
             ]
         )
+
+    @app.get("/api/instruments")
+    def api_instruments() -> JSONResponse:
+        """Symbols worth inspecting: held first, then everything ever ordered."""
+        names = instruments.traded_symbols()
+        quotes = instruments.quotes(names)
+        held = {str(p.symbol) for p in view.positions()}
+        return JSONResponse(
+            [
+                {
+                    "symbol": name,
+                    "held": name in held,
+                    **quotes.get(name, {}),
+                }
+                for name in names
+            ]
+        )
+
+    @app.get("/api/instrument/{symbol}")
+    def api_instrument(symbol: str, bars: int = 500) -> JSONResponse:
+        """OHLC, the strategy's own indicators, the stop, and every fill.
+
+        ``bars`` is clamped rather than trusted: the reader loads a 260-bar
+        warmup on top of whatever is asked for, so an unbounded value would
+        read a symbol's entire history to draw a chart nobody can see.
+        """
+        payload = instruments.load(Symbol(symbol), bars=max(50, min(bars, 2_000)))
+        if payload is None:
+            raise HTTPException(status_code=404, detail=f"no stored bars for {symbol}")
+        return JSONResponse(payload.as_dict())
 
     @app.get("/api/cycles")
     def api_cycles() -> JSONResponse:

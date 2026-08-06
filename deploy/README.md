@@ -75,7 +75,15 @@ systemctl --user daemon-reload
 systemctl --user enable --now quant-web.service
 ```
 
-Then <http://127.0.0.1:8000>.
+Then <http://127.0.0.1:8000> for the server-rendered pages, or
+<http://127.0.0.1:8000/app> for the SvelteKit dashboard once
+`cd frontend && npm install && npm run build` has been run once.
+
+The SPA is static files served by this same unit — no Node process in
+production. That is deliberate: the box's job is the trading cycle, and a
+second runtime that must be alive for the dashboard to work is a second thing
+that can be down. If `frontend/build/` is absent the server-rendered pages
+still serve the whole dashboard.
 
 It is a separate unit from `quant.service` on purpose. The dashboard is a
 long-running reader; the cycle is a one-shot writer. Stopping, restarting or

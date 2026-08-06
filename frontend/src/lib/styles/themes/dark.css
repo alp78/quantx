@@ -1,0 +1,50 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   Dark Theme — the default
+   ═══════════════════════════════════════════════════════════════════════
+   Tonal elevation (lighter surface = higher) rather than shadows, so a
+   card reads as raised without adding ink that is not data.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ── Surfaces ── */
+  --surface-0: #0A0D12;       /* page, chart canvas */
+  --surface-1: #12161F;       /* cards, sidebar */
+  --surface-2: #1A1F2B;       /* elevated, hover */
+  --surface-3: #232938;       /* inputs, active */
+  --surface-overlay: #1E2330; /* tooltips */
+
+  /* ── Text ── */
+  --text-primary:   #E8ECF1;
+  --text-secondary: #94A3B8;
+  --text-muted:     #5E6B80;
+  --text-disabled:  #3D4556;
+
+  /* ── Borders ── */
+  --border-subtle:  #1A2030;
+  --border-default: #243040;
+  --border-strong:  #334155;
+
+  /* ── Financial semantics ──
+     Always paired with a sign or an arrow. Hue never carries direction
+     on its own — see tokens.css on why green/red fails the CVD gate. */
+  --color-positive:    #10B981;
+  --color-positive-bg: rgba(16, 185, 129, 0.10);
+  --color-negative:    #EF4444;
+  --color-negative-bg: rgba(239, 68, 68, 0.10);
+  --color-warning:     #F59E0B;
+  --color-warning-bg:  rgba(245, 158, 11, 0.10);
+  --color-neutral:     #64748B;
+  --color-info:        #3B82F6;
+  --color-info-bg:     rgba(59, 130, 246, 0.10);
+
+  /* ── Accent ── */
+  --accent-primary:   #3B82F6;
+  --accent-secondary: #60A5FA;
+
+  /* ── Chart chrome ── */
+  --grid-line: #1A2030;
+  --axis-line: #243040;
+}

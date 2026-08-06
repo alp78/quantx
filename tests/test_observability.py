@@ -14,9 +14,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from quant.data.store import BarStore
 from quant.execution.journal import OrderJournal
 from quant.execution.state import OrderState
 from quant.ops.metrics import (
@@ -38,8 +42,10 @@ from quant.types import (
     OrderSide,
     OrderType,
     Symbol,
+    Timeframe,
 )
-from quant.web.app import create_app
+from quant.web.app import create_app, mount_spa
+from quant.web.instrument import InstrumentReader
 from quant.web.metrics import MetricsView
 
 NOW = datetime(2026, 8, 5, tzinfo=UTC)
@@ -497,3 +503,102 @@ def test_every_page_ships_the_table_sorter(tmp_path: Path) -> None:
     client = a_client(tmp_path)
     for path in ("/", "/book", "/metrics", "/trades", "/execution", "/funnel"):
         assert 'th.setAttribute("aria-sort"' in client.get(path).text
+
+
+# -- the instrument reader and the SPA ------------------------------------
+
+
+def a_store(tmp_path: Path, symbol: str = "X.US", n: int = 320) -> Path:
+    """A parquet store with enough history for a 200-day mean to exist."""
+    index = pd.date_range("2025-01-01", periods=n, freq="B", tz="UTC")
+    close = np.linspace(100.0, 150.0, n)
+    frame = pd.DataFrame(
+        {
+            "open": close - 0.5,
+            "high": close + 1.0,
+            "low": close - 1.0,
+            "close": close,
+            "volume": np.full(n, 1_000_000.0),
+        },
+        index=index,
+    )
+    frame.index.name = "timestamp"
+    store = BarStore(tmp_path / "parquet")
+    store.write("eodhd", Symbol(symbol), Timeframe.D1, frame)
+    return tmp_path / "parquet"
+
+
+def test_indicators_come_from_the_strategy_not_a_second_implementation(tmp_path: Path) -> None:
+    """A dashboard that computes its own RSI will eventually disagree with the
+    system it is meant to be explaining, and the disagreement is invisible."""
+    reader = InstrumentReader(a_store(tmp_path), tmp_path / "orders.sqlite")
+    payload = reader.load(Symbol("X.US"), bars=60)
+    assert payload is not None
+    assert set(payload.indicators) == {"sma200", "rsi4", "atr40", "volatility", "atr_stop_band"}
+    # 200-day mean defined on the very first drawn bar: the reader computes over
+    # a warmup window and then slices, rather than slicing first.
+    assert len(payload.indicators["sma200"]) == len(payload.bars)
+
+
+def test_an_unknown_symbol_yields_nothing_rather_than_an_empty_chart(tmp_path: Path) -> None:
+    reader = InstrumentReader(a_store(tmp_path), tmp_path / "orders.sqlite")
+    assert reader.load(Symbol("NOPE.US")) is None
+
+
+def test_fills_become_chart_markers(tmp_path: Path) -> None:
+    """The markers are the point: a candlestick with a moving average is
+    available anywhere; one with *your* entry on it is not."""
+    parquet = a_store(tmp_path)
+    journal = OrderJournal(tmp_path / "orders.sqlite")
+    journal.start_cycle("c1")
+    a_filled_order(
+        journal,
+        "X.US",
+        OrderSide.BUY,
+        "2",
+        price="140",
+        at=datetime(2026, 1, 5, tzinfo=UTC),
+        order_id="q-1",
+    )
+    reader = InstrumentReader(parquet, tmp_path / "orders.sqlite")
+    payload = reader.load(Symbol("X.US"), bars=400)
+    assert payload is not None
+    assert [(m.side, m.price) for m in payload.markers] == [("buy", 140.0)]
+
+
+def test_the_spa_serves_client_side_routes_that_have_no_file(tmp_path: Path) -> None:
+    """`/app/inspect` is resolved by the browser, so a hard refresh there must
+    return the shell rather than 404. A StaticFiles mount cannot do this — it
+    shadows every path beneath it."""
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "index.html").write_text("<html>shell</html>")
+    (build / "asset.js").write_text("console.log(1)")
+
+    app = FastAPI()
+    assert mount_spa(app, build) is True
+    client = TestClient(app)
+    assert client.get("/app/asset.js").text == "console.log(1)"
+    assert client.get("/app/inspect").text == "<html>shell</html>"
+    assert client.get("/app").text == "<html>shell</html>"
+
+
+def test_the_spa_refuses_to_serve_files_outside_its_build(tmp_path: Path) -> None:
+    """The path comes from the URL, and this process can read the order journal
+    and .env. Traversal has to be proved impossible, not assumed."""
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "index.html").write_text("<html>shell</html>")
+    (tmp_path / "secret.txt").write_text("ALPACA_SECRET")
+
+    app = FastAPI()
+    mount_spa(app, build)
+    client = TestClient(app)
+    for attempt in ("/app/../secret.txt", "/app/%2e%2e%2fsecret.txt", "/app/../../etc/passwd"):
+        assert "ALPACA_SECRET" not in client.get(attempt).text
+
+
+def test_an_absent_spa_build_is_not_an_error(tmp_path: Path) -> None:
+    """A clone that has never run `npm install` must still get a working
+    dashboard — which is why the server-rendered pages are kept."""
+    assert mount_spa(FastAPI(), tmp_path / "nothing") is False

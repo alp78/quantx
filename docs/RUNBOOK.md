@@ -81,6 +81,16 @@ journal are the truth and the dashboard has a bug.
 | `/funnel` | Why candidates did not become entries |
 | `/positions`, `/cycles`, `/runs` | Raw journal state, per-cycle orders, research runs |
 
+There is also a richer SPA at <http://127.0.0.1:8000/app> — same data, same
+read-only API, with candlestick charts. Its **`/app/inspect`** page is the one
+worth knowing about: it draws the SMA200 the symbol had to clear, the ATR band
+its stop was sized from, the live stop level, and every fill this account made
+against it, on one chart. When you want to know *why* a position exists or what
+has to happen for it to be sold, that is the page.
+
+The SPA needs `npm run build` in `frontend/` once; without it the server-rendered
+pages above are the whole dashboard and nothing breaks.
+
 **Every table sorts** — click a column heading, or tab to it and press Enter.
 Money, percentages, basis points and holding periods sort as numbers rather
 than as text, so `100%` does not land before `9%`. Blank cells sink to the

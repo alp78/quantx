@@ -1,0 +1,123 @@
+/**
+ * Shapes the backend actually returns.
+ *
+ * JSDoc rather than TypeScript so there is no compile step beyond what Vite
+ * already does, but `checkJs` is on — these are enforced by `npm run check`,
+ * not decoration. They exist because the API is the seam between two languages:
+ * a renamed field in `quant/web/app.py` is otherwise a blank panel at runtime
+ * with nothing pointing at the cause.
+ *
+ * @typedef {object} Summary
+ * @property {boolean} ok
+ * @property {string[]} problems
+ * @property {number|null} equity
+ * @property {number|null} peak_equity
+ * @property {number} drawdown
+ * @property {string} state
+ * @property {number} positions
+ * @property {number} unresolved_orders
+ * @property {string|null} last_cycle
+ * @property {{settled:number, open:number, mean_bps:number, worst_bps:number, total_cash:number|null}} execution
+ * @property {{n:number, win_rate:number, mean_return:number, total_pnl:number|null, mean_days:number, enough_to_infer:boolean}} trades
+ *
+ * @typedef {object} PositionRow
+ * @property {string} symbol
+ * @property {string} units
+ * @property {string} entry_price
+ * @property {string} stop
+ * @property {string} high_water
+ * @property {number} stop_distance
+ * @property {number} days_held
+ *
+ * @typedef {object} TradeRow
+ * @property {string} symbol
+ * @property {string} quantity
+ * @property {string} entry_at
+ * @property {string} exit_at
+ * @property {string} entry_price
+ * @property {string} exit_price
+ * @property {string} pnl
+ * @property {number} return_pct
+ * @property {number} days_held
+ * @property {number|null} mfe
+ * @property {number|null} mae
+ *
+ * @typedef {object} CycleRow
+ * @property {string} cycle_id
+ * @property {string} at
+ * @property {number|null} equity
+ * @property {number} drawdown
+ * @property {string} state
+ * @property {number} positions
+ * @property {number} entries
+ * @property {number} exits
+ * @property {number} submitted
+ * @property {number} failed
+ * @property {string|null} panel_last_bar
+ * @property {number} duration_ms
+ * @property {string} outcome
+ * @property {string} halted
+ *
+ * @typedef {object} EquityPoint
+ * @property {string} at
+ * @property {number} equity
+ *
+ * @typedef {object} InstrumentRow
+ * @property {string} symbol
+ * @property {boolean} held
+ * @property {number} [close]
+ * @property {number} [change_pct]
+ * @property {string} [last_bar]
+ *
+ * @typedef {object} Bar
+ * @property {string} time
+ * @property {number} open
+ * @property {number} high
+ * @property {number} low
+ * @property {number} close
+ * @property {number} volume
+ *
+ * @typedef {object} Point
+ * @property {string} time
+ * @property {number} value
+ *
+ * @typedef {object} Fill
+ * @property {string} time
+ * @property {string} side
+ * @property {number} price
+ * @property {number} quantity
+ * @property {string} cycle
+ *
+ * @typedef {object} HeldPosition
+ * @property {string} units
+ * @property {number} entry_price
+ * @property {string} entry_time
+ * @property {number} stop
+ * @property {number} high_water
+ *
+ * @typedef {object} InstrumentStats
+ * @property {number} close
+ * @property {number} change
+ * @property {number} change_pct
+ * @property {string} last_bar
+ * @property {number|null} rsi4
+ * @property {number|null} atr40
+ * @property {number|null} volatility
+ * @property {number|null} sma200
+ * @property {boolean|null} above_trend
+ * @property {boolean|null} volatility_in_band
+ * @property {number[]} volatility_band
+ * @property {number} [stop]
+ * @property {number|null} [stop_room_pct]
+ * @property {number|null} [unrealised_pct]
+ *
+ * @typedef {object} Instrument
+ * @property {string} symbol
+ * @property {Bar[]} bars
+ * @property {Record<string, Point[]>} indicators
+ * @property {Fill[]} markers
+ * @property {HeldPosition|null} position
+ * @property {InstrumentStats} stats
+ */
+
+export {};
