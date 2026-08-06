@@ -44,7 +44,7 @@ from quant.types import (
     Symbol,
     Timeframe,
 )
-from quant.web.app import create_app, mount_spa
+from quant.web.app import SPA_BUILD, create_app, mount_spa
 from quant.web.instrument import InstrumentReader
 from quant.web.metrics import MetricsView
 
@@ -596,6 +596,31 @@ def test_the_spa_refuses_to_serve_files_outside_its_build(tmp_path: Path) -> Non
     client = TestClient(app)
     for attempt in ("/app/../secret.txt", "/app/%2e%2e%2fsecret.txt", "/app/../../etc/passwd"):
         assert "ALPACA_SECRET" not in client.get(attempt).text
+
+
+def test_every_asset_the_real_shell_asks_for_is_actually_served() -> None:
+    """The failure this guards against renders as a *blank page* and is silent
+    everywhere else: the build succeeds, `svelte-check` is clean, and every
+    route returns 200 — because the fallback happily serves the shell. But the
+    shell's own `<script>`/`<link>` URLs 404, so nothing executes.
+
+    It happened: the SPA is mounted at `/app` while SvelteKit emitted absolute
+    `/_app/...` URLs, fixed by setting `kit.paths.base`. Checking status codes
+    on the *routes* cannot catch it — only following the shell's references
+    can."""
+    if not (SPA_BUILD / "index.html").is_file():
+        pytest.skip("no npm build in this checkout")
+
+    app = FastAPI()
+    assert mount_spa(app) is True
+    client = TestClient(app)
+
+    shell = (SPA_BUILD / "index.html").read_text()
+    referenced = set(re.findall(r'(?:href|src)="(/[^"]+)"', shell))
+    assert referenced, "the shell references no assets at all — did the build change shape?"
+
+    for url in sorted(referenced):
+        assert client.get(url).status_code == 200, f"{url} is referenced by the shell but 404s"
 
 
 def test_an_absent_spa_build_is_not_an_error(tmp_path: Path) -> None:

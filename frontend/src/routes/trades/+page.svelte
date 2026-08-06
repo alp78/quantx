@@ -1,4 +1,5 @@
 <script>
+	import { base } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api.js';
 	import { money, ratio, ticker, tone, day, units } from '$lib/format.js';
@@ -68,7 +69,7 @@
 						<tr class="border-b border-border-subtle last:border-0 hover:bg-surface-2">
 							<td class="px-4 py-2">
 								<a class="font-medium text-primary hover:text-accent"
-									href="/inspect?symbol={t.symbol}">{ticker(t.symbol)}</a>
+									href="{base}/inspect?symbol={t.symbol}">{ticker(t.symbol)}</a>
 							</td>
 							<td class="px-4 py-2 text-right tnum text-muted">{units(t.quantity)}</td>
 							<td class="px-4 py-2 text-right tnum text-secondary">{money(t.entry_price)}</td>

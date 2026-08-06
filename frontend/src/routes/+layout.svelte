@@ -2,6 +2,7 @@
 	import '$lib/styles/global.css';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
+	import { base } from '$app/paths';
 	import { api } from '$lib/api.js';
 	import { restore, toggle, current } from '$lib/theme.js';
 	import { money, ratio } from '$lib/format.js';
@@ -46,7 +47,9 @@
 		theme = current();
 	}
 
-	let active = $derived(page.url.pathname);
+	// Compared against the route paths in `nav`, so the mount point has to come
+	// back off. `|| '/'` because stripping `/app` from `/app` leaves nothing.
+	let active = $derived(page.url.pathname.slice(base.length) || '/');
 </script>
 
 <div class="flex min-h-screen">
@@ -62,7 +65,7 @@
 		<nav class="flex flex-col gap-0.5 px-[var(--space-md)] py-[var(--space-md)]">
 			{#each nav as item (item.href)}
 				<a
-					href={item.href}
+					href="{base}{item.href}"
 					class="rounded-[var(--radius-md)] px-3 py-1.5 text-[12px] font-medium transition-colors
 						{active === item.href
 							? 'bg-surface-3 text-primary'
@@ -101,7 +104,7 @@
 			<nav class="flex gap-3 md:hidden">
 				{#each nav as item (item.href)}
 					<a
-						href={item.href}
+						href="{base}{item.href}"
 						class="text-[12px] {active === item.href ? 'text-primary' : 'text-muted'}"
 					>{item.label}</a>
 				{/each}

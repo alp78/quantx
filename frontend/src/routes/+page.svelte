@@ -1,5 +1,6 @@
 <!-- Overview — the five things that decide whether today needs you. -->
 <script>
+	import { base } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api.js';
 	import { money, ratio, pct, ticker, tone, arrow } from '$lib/format.js';
@@ -122,7 +123,7 @@
 							<tr class="border-b border-border-subtle last:border-0 hover:bg-surface-2">
 								<td class="px-4 py-2">
 									<a class="font-medium text-primary hover:text-accent"
-										href="/inspect?symbol={p.symbol}">{ticker(p.symbol)}</a>
+										href="{base}/inspect?symbol={p.symbol}">{ticker(p.symbol)}</a>
 								</td>
 								<td class="px-4 py-2 text-right tnum text-secondary">{money(p.entry_price)}</td>
 								<td class="px-4 py-2 text-right tnum text-secondary">{money(p.stop)}</td>

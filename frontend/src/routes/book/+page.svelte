@@ -1,4 +1,5 @@
 <script>
+	import { base } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api.js';
 	import { money, ratio, units, ticker } from '$lib/format.js';
@@ -31,7 +32,7 @@
 		<div class="flex flex-col gap-2">
 			{#each sorted as p (p.symbol)}
 				<div class="flex items-center gap-3">
-					<a href="/inspect?symbol={p.symbol}"
+					<a href="{base}/inspect?symbol={p.symbol}"
 						class="w-16 shrink-0 text-[12px] font-medium text-primary hover:text-accent">
 						{ticker(p.symbol)}
 					</a>
@@ -79,7 +80,7 @@
 						<tr class="border-b border-border-subtle last:border-0 hover:bg-surface-2">
 							<td class="px-4 py-2">
 								<a class="font-medium text-primary hover:text-accent"
-									href="/inspect?symbol={p.symbol}">{ticker(p.symbol)}</a>
+									href="{base}/inspect?symbol={p.symbol}">{ticker(p.symbol)}</a>
 							</td>
 							<td class="px-4 py-2 text-right tnum text-muted">{units(p.units)}</td>
 							<td class="px-4 py-2 text-right tnum text-secondary">{money(p.entry_price)}</td>

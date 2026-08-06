@@ -7,7 +7,7 @@ dashboard to work is a second thing that can be down.
 
 ```bash
 npm install
-npm run dev      # http://localhost:5173, proxies /api to :8000
+npm run dev      # http://localhost:5173/app, proxies /api to :8000
 npm run build    # -> build/, picked up automatically at /app
 npm run check    # svelte-check; currently 0 errors, 0 warnings
 ```
