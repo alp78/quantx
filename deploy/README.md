@@ -108,6 +108,19 @@ add a credential to steal.
 `GET /health` returns JSON and answers 503 when anything needs attention, so an
 uptime monitor can watch the status code without parsing the body.
 
+## The weekly read
+
+`scripts/postmortem.py` is not a unit and deliberately not on a timer by
+default. It exits non-zero when something needs attention, so if you do want it
+scheduled, a third timer running it weekly is enough — it opens both databases
+read-only and is safe to run while a cycle is in flight.
+
+Its `--narrate` flag needs `anthropic`, which is in `requirements-dev.in` and
+**not** in `requirements.lock`. That is the point: the box installs one
+dependency set and runs one process, and the standing rule is that no model
+goes anywhere near the order path. Narration is prose over findings that have
+already been computed, on a machine where you chose to install it.
+
 ## Notes on the unit
 
 * `OnCalendar` is set for after the US close plus a margin for the data vendor

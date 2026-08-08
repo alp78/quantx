@@ -22,7 +22,7 @@ Everything is keyed by ``cycle_id`` and written with ``INSERT OR REPLACE``, so a
 replayed cycle — which the recovery design makes routine — overwrites its own
 row instead of appending a second, subtly different one.
 
-The five things recorded, and what each is for:
+The six things recorded, and what each is for:
 
 ``cycle_metrics``
     One row per run. The equity curve with enough context to read a dip: what
@@ -46,6 +46,13 @@ The five things recorded, and what each is for:
     cycle. Measured on the first live submission, this gap was 2.5% — larger
     than any parameter in the strategy.
 
+``exit_reasons``
+    Why each position was decided out, written at decision time and rejoined to
+    the trade when it eventually fills. Without it a closed trade is only a P&L
+    number, and "the stop did its job" is indistinguishable from "the symbol
+    delisted and we got whatever was there" — two outcomes that call for
+    opposite responses.
+
 ``trades``
     Closed round trips, matched FIFO from the journal's own fills. The only
     table here that supports forecasting anything, and the slowest to fill up: a
@@ -68,7 +75,13 @@ from loguru import logger
 from quant.strategies.targets import EntryFunnel, PositionState
 from quant.types import Symbol
 
-__all__ = ["CycleMetrics", "MetricsStore", "PositionMetric", "ShortfallRow"]
+__all__ = [
+    "CycleMetrics",
+    "ExitReasonRow",
+    "MetricsStore",
+    "PositionMetric",
+    "ShortfallRow",
+]
 
 
 _SCHEMA = """
@@ -142,6 +155,16 @@ CREATE TABLE IF NOT EXISTS shortfall (
 );
 CREATE INDEX IF NOT EXISTS shortfall_open ON shortfall (fill_price);
 
+CREATE TABLE IF NOT EXISTS exit_reasons (
+    client_order_id TEXT PRIMARY KEY,
+    cycle_id        TEXT NOT NULL,
+    symbol          TEXT NOT NULL,
+    reason          TEXT NOT NULL,
+    price           TEXT,
+    decided_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS exit_reasons_symbol ON exit_reasons (symbol);
+
 CREATE TABLE IF NOT EXISTS trades (
     trade_id    TEXT PRIMARY KEY,
     symbol      TEXT NOT NULL,
@@ -154,10 +177,20 @@ CREATE TABLE IF NOT EXISTS trades (
     return_pct  REAL NOT NULL,
     days_held   INTEGER NOT NULL DEFAULT 0,
     mfe         REAL,
-    mae         REAL
+    mae         REAL,
+    exit_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS trades_symbol ON trades (symbol);
 """
+
+#: Columns added after the table they live in already existed somewhere.
+#:
+#: ``CREATE TABLE IF NOT EXISTS`` is a no-op against a database that already has
+#: the table, so a new column in :data:`_SCHEMA` reaches a fresh install and
+#: silently misses every existing one. That asymmetry is the whole reason this
+#: list exists: the first database to hit it was the live one, which had already
+#: recorded cycles under the old shape.
+_MIGRATIONS: tuple[tuple[str, str, str], ...] = (("trades", "exit_reason", "TEXT"),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,8 +264,53 @@ class ShortfallRow:
     planned_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class ExitReasonRow:
+    """Why a position was decided out, captured at the moment it was decided.
+
+    :class:`~quant.strategies.targets.Exit` already carries a reason and, until
+    now, it was used to place the order and then dropped. A closed trade is
+    therefore just a P&L number: a stop that worked as designed and a delisting
+    that dumped a position at whatever the last mark was are indistinguishable
+    afterwards, and they call for opposite responses.
+
+    Keyed by ``client_order_id`` because that is the one identifier that
+    survives the gap between deciding and filling — the sell is derived from the
+    same ``(cycle_id, system, symbol, side)`` tuple as the order itself, so the
+    reason rejoins its trade days later without a lookup table in between.
+    """
+
+    client_order_id: str
+    cycle_id: str
+    symbol: Symbol
+    reason: str
+    decided_at: datetime
+    price: Decimal | None = None
+    """The fill price when the policy fixes it, mirroring ``Exit.price``.
+
+    A resting stop knows what it filled at; an evaluated stop can only promise
+    "at the next open", and the difference is worth keeping.
+    """
+
+
 def _text(value: Any) -> str | None:
     return None if value is None else str(value)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add any column in :data:`_MIGRATIONS` that this database does not have.
+
+    Idempotent and additive only. Nothing here drops or rewrites: a metrics
+    database is reconstructible in principle, but the excursion history in
+    ``position_metrics`` is a daily sample that cannot be recovered once lost,
+    so migrations that could destroy rows do not belong in a constructor.
+    """
+    for table, column, kind in _MIGRATIONS:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not existing or column in existing:
+            continue
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        logger.info("metrics: added {}.{}", table, column)
 
 
 class MetricsStore:
@@ -248,6 +326,7 @@ class MetricsStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            _migrate(conn)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -401,6 +480,63 @@ class MetricsStore:
                 ],
             )
 
+    def record_exits(self, rows: Sequence[ExitReasonRow]) -> None:
+        """Why each position was decided out this cycle.
+
+        ``INSERT OR IGNORE``, for the same reason :meth:`record_intents` is: on
+        a replay the strategy re-derives the decision from a panel that has
+        since moved, and the first reason recorded is the one that actually
+        caused the order.
+        """
+        if not rows:
+            return
+        with self._transaction() as conn:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO exit_reasons (
+                    client_order_id, cycle_id, symbol, reason, price, decided_at
+                ) VALUES (?,?,?,?,?,?)
+                """,
+                [
+                    (
+                        r.client_order_id,
+                        r.cycle_id,
+                        r.symbol,
+                        r.reason,
+                        _text(r.price),
+                        r.decided_at.isoformat(),
+                    )
+                    for r in rows
+                ],
+            )
+
+    def exit_reasons(self, client_order_ids: Sequence[str]) -> dict[str, str]:
+        """Reasons for the given closing orders, keyed by ``client_order_id``.
+
+        Absent ids are simply missing from the result. That is the normal state
+        for every position closed before this table existed, and for any exit
+        this process did not decide — a manual sale at the venue, or a
+        ``scripts/flatten.py`` run — so the caller must treat "no reason" as
+        information rather than an error.
+        """
+        if not client_order_ids:
+            return {}
+        found: dict[str, str] = {}
+        with self._connect() as conn:
+            # Chunked because SQLite caps host parameters (999 by default) and a
+            # long-running account's trade history will eventually exceed it.
+            ids = list(client_order_ids)
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT client_order_id, reason FROM exit_reasons "
+                    f"WHERE client_order_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                found.update({r["client_order_id"]: r["reason"] for r in rows})
+        return found
+
     def settle_fills(self, fills: Mapping[str, tuple[Decimal, datetime]]) -> int:
         """Phase two: stitch realised fills onto the intents recorded earlier.
 
@@ -454,10 +590,10 @@ class MetricsStore:
                 """
                 INSERT OR REPLACE INTO trades (
                     trade_id, symbol, quantity, entry_at, exit_at, entry_price,
-                    exit_price, pnl, return_pct, days_held, mfe, mae
+                    exit_price, pnl, return_pct, days_held, mfe, mae, exit_reason
                 ) VALUES (
                     :trade_id, :symbol, :quantity, :entry_at, :exit_at, :entry_price,
-                    :exit_price, :pnl, :return_pct, :days_held, :mfe, :mae
+                    :exit_price, :pnl, :return_pct, :days_held, :mfe, :mae, :exit_reason
                 )
                 """,
                 trades,

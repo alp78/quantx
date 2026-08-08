@@ -43,6 +43,15 @@ class Trade:
     entry_price: Decimal
     exit_price: Decimal
 
+    exit_order_id: str = ""
+    """The closing leg's ``client_order_id``, which is how the *reason* for this
+    exit is found later.
+
+    Deliberately **not** part of :attr:`trade_id`. One sell can close several
+    FIFO lots, so the closing order is shared between the trades it produced and
+    could not identify them anyway; and a trade id that moved when an order was
+    re-keyed would orphan every row already written."""
+
     @property
     def pnl(self) -> Decimal:
         return (self.exit_price - self.entry_price) * self.quantity
@@ -69,7 +78,13 @@ class Trade:
         )
         return blake2b(material.encode(), digest_size=8).hexdigest()
 
-    def as_row(self, *, mfe: float | None = None, mae: float | None = None) -> dict[str, Any]:
+    def as_row(
+        self,
+        *,
+        mfe: float | None = None,
+        mae: float | None = None,
+        exit_reason: str | None = None,
+    ) -> dict[str, Any]:
         return {
             "trade_id": self.trade_id,
             "symbol": str(self.symbol),
@@ -83,6 +98,7 @@ class Trade:
             "days_held": self.days_held,
             "mfe": mfe,
             "mae": mae,
+            "exit_reason": exit_reason,
         }
 
 
@@ -107,7 +123,7 @@ def closed_trades(journal_path: Path) -> list[Trade]:
     try:
         rows = conn.execute(
             """
-            SELECT o.symbol, o.side, f.quantity, f.price, f.timestamp
+            SELECT o.symbol, o.side, f.client_order_id, f.quantity, f.price, f.timestamp
               FROM fills f
               JOIN orders o ON o.client_order_id = f.client_order_id
              ORDER BY f.timestamp, f.fill_key
@@ -142,6 +158,7 @@ def closed_trades(journal_path: Path) -> list[Trade]:
                     exit_at=at,
                     entry_price=lot[1],
                     exit_price=price,
+                    exit_order_id=str(row["client_order_id"] or ""),
                 )
             )
             lot[0] -= matched

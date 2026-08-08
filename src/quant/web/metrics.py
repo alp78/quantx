@@ -37,6 +37,17 @@ def _decimal(value: str | None) -> Decimal | None:
     return None if value is None else Decimal(value)
 
 
+def _optional(row: sqlite3.Row, column: str) -> Any:
+    """A column that may not exist in this database yet.
+
+    The reader opens ``mode=ro`` and therefore *cannot* migrate — that is the
+    point of it. So a dashboard started against a database whose columns predate
+    it has to degrade to "unknown" rather than raise: the cycle adds the column
+    on its next run, and until then the page should still render.
+    """
+    return row[column] if column in row.keys() else None  # noqa: SIM118
+
+
 @dataclass(frozen=True, slots=True)
 class CycleMetricRow:
     cycle_id: str
@@ -103,6 +114,9 @@ class TradeRow:
     days_held: int
     mfe: float | None
     mae: float | None
+    exit_reason: str | None = None
+    """``stop``, ``delisted``, or ``None`` for a trade this system did not close
+    — a manual sale, a flatten, or any exit that predates the reason table."""
 
     @property
     def won(self) -> bool:
@@ -331,9 +345,24 @@ class MetricsView:
                 days_held=int(r["days_held"] or 0),
                 mfe=None if r["mfe"] is None else float(r["mfe"]),
                 mae=None if r["mae"] is None else float(r["mae"]),
+                exit_reason=_optional(r, "exit_reason"),
             )
             for r in rows
         ]
+
+    def exit_reason_counts(self) -> list[tuple[str, int]]:
+        """How the closed trades ended, commonest first.
+
+        The distribution is the diagnostic, not any single row. A book that
+        exits almost entirely on ``stop`` is behaving as designed; one that
+        exits on ``delisted`` is holding names the universe filter should have
+        dropped, and that is a data problem wearing a trading loss as a costume.
+        """
+        rows = self._rows(
+            "SELECT COALESCE(exit_reason, 'unrecorded') AS reason, COUNT(*) AS n "
+            "FROM trades GROUP BY reason ORDER BY n DESC, reason"
+        )
+        return [(str(r["reason"]), int(r["n"])) for r in rows]
 
     def trade_stats(self) -> TradeStats:
         trades = self.trades(limit=10_000)

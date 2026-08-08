@@ -101,9 +101,20 @@ descending sort must not open with a screen of dashes.
 says what might happen *tomorrow* — everything else is history.
 
 `GET /health` is the same information as JSON, answering 503 when anything
-needs attention. `/api/summary`, `/api/equity`, `/api/positions`, `/api/trades`
-and `/api/cycles` serve the same views to anything that is not a browser — a
-phone widget, a spreadsheet, a notebook. All read-only, all localhost.
+needs attention. `/api/summary`, `/api/equity`, `/api/positions`, `/api/trades`,
+`/api/exit-reasons` and `/api/cycles` serve the same views to anything that is
+not a browser — a phone widget, a spreadsheet, a notebook. All read-only, all
+localhost.
+
+**Every closed trade says how it ended.** `stop` is the system working as
+designed; `delisted` means the position was closed because the symbol stopped
+trading, at whatever the last mark happened to be. Without the distinction a
+round trip is a bare P&L number and those two are indistinguishable, which
+matters because they call for opposite responses — one is nothing, the other
+says the liquidity filter is letting names through it should be dropping. A
+trade this process did not close, such as a manual sale or a `flatten.py` run,
+reads `unrecorded`. The distribution on `/trades` is the thing to look at, not
+any single row.
 
 **`/execution` is the page with a number nobody else reports.** The gap between
 the price a decision assumed and the price it actually paid is deducted from
@@ -356,6 +367,51 @@ the charts; do not let it complicate backing up the journal.
 The same separation is why every metrics write is wrapped and swallowed. A
 failure logs `metrics: ... failed — trading is unaffected` and the cycle
 continues. If you ever want it off entirely, `--no-metrics`.
+
+New columns are added to `state/metrics.sqlite` on the next cycle, by
+`_MIGRATIONS` in `quant/ops/metrics.py`. Migrations there are **additive only**
+— `position_metrics` is a daily sample that cannot be recovered once lost, so
+nothing that could drop a row belongs in a constructor. The dashboard opens the
+file `mode=ro` and therefore cannot migrate it; started against a database
+older than itself it degrades to "unknown" rather than failing.
+
+---
+
+## 6b. The weekly read
+
+```bash
+.quant/bin/python scripts/postmortem.py            # last 7 days
+.quant/bin/python scripts/postmortem.py --days 30
+.quant/bin/python scripts/postmortem.py --narrate  # + prose, if a key is set
+```
+
+Read-only, safe while a cycle is in flight, and **exits non-zero when something
+needs attention** so a timer can run it and be noticed without anyone reading
+the output.
+
+The findings are threshold comparisons written in Python — see
+`quant/ops/postmortem.py` for each one and where its bound comes from. The ones
+worth knowing:
+
+| Finding | Fires when | Why it is set there |
+|---|---|---|
+| `execution` | median shortfall over 5 bps | The stored backtests subtract exactly that from every trade. Twice it and their returns are not optimistic, they are wrong |
+| `cycles` | fewer cycles than sessions | A missed cycle does not raise. Stops are not ratcheted and exits are not taken |
+| `sizing` | a cycle took nothing and everything died below one lot | Misconfiguration wearing the costume of a quiet market |
+| `stops` | a position within 3% of its stop | Not an action — the stop is the plan — but it is where the next exits come from |
+| `exits` | over a fifth of trades ended in a delisting | A universe problem wearing a trading loss as a costume |
+
+Counting is against **the days the database can speak for**, not the days asked
+for. The first version of this report accused the system of missing twenty
+cycles when the table had existed for two days, and a report whose first finding
+is wrong is a report that teaches you to skim it.
+
+`--narrate` adds a written review from Claude over those same findings. It is
+optional in every sense that matters: `anthropic` is not in `requirements.lock`,
+the model never touches the database, it is never asked what a finding *is*, and
+the computed brief above it is the authoritative report. **No model sits in the
+order path** — `quant.run_cycle` does not import `quant.ops.postmortem` and must
+not start.
 
 ---
 

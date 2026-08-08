@@ -67,6 +67,13 @@ anywhere; what is only computable here is the rest of it:
 Plus a panel that shows each entry gate against its threshold, so "the system
 holds this" becomes checkable rather than trusted.
 
+`/trades` does the same thing for the other end: every closed round trip carries
+**how it ended** — `stop`, `delisted`, or `unrecorded` for an exit this system
+did not decide. The distribution above the table is the diagnostic, not any
+single row. It is drawn with the categorical slots rather than green/red on
+purpose: an exit reason is a category, not a good or bad outcome, and colouring
+it by sentiment would assert something false about `delisted`.
+
 The indicators are computed by `quant/web/instrument.py` using the **same
 functions the strategy calls**. A dashboard that reimplements RSI will
 eventually disagree with the system it is explaining, and the disagreement

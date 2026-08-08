@@ -41,6 +41,11 @@
  * @property {number} days_held
  * @property {number|null} mfe
  * @property {number|null} mae
+ * @property {string|null} exit_reason
+ *
+ * @typedef {object} ExitReasonRow
+ * @property {string} reason
+ * @property {number} n
  *
  * @typedef {object} CycleRow
  * @property {string} cycle_id

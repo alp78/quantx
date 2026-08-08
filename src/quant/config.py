@@ -50,6 +50,15 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
 
+    #: Narration for scripts/postmortem.py, and nothing else.
+    #:
+    #: Optional in every sense: the package is not in ``requirements.lock``, no
+    #: code path in the trading cycle reads this, and with it unset the
+    #: post-mortem prints its computed brief exactly as it otherwise would.
+    #: **No model may sit in the order path** — standing rule, and the reason
+    #: this key buys prose over already-decided findings and nothing more.
+    anthropic_api_key: SecretStr | None = None
+
     #: Alpaca credentials. SecretStr so they cannot be logged by accident —
     #: call .get_secret_value() at the point of use, which is the broker
     #: constructor and nowhere else.

@@ -66,6 +66,9 @@ export const api = {
 	equity: () => get('/api/equity'),
 	positions: () => get('/api/positions'),
 	trades: () => get('/api/trades'),
+	/** How closed trades ended, commonest first. The distribution is the
+	 *  diagnostic — an exit book that is all `delisted` is a data problem. */
+	exitReasons: () => get('/api/exit-reasons'),
 	cycles: () => get('/api/cycles'),
 	/** Symbols this account has traded, with a last close each. */
 	instruments: () => get('/api/instruments'),

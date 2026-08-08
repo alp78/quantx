@@ -108,6 +108,23 @@ reconstructor; PBO is the IS/OOS rank-pair logic over the same fold set. The
 existing `deflated_sharpe` gets a genuinely estimated `trial_sharpe_variance`
 across paths instead of across a single sweep.
 
+**Half built** as `quant.research.trials` and `scripts/trials.py`. The variance
+is now measured rather than defaulted, and — the part that mattered more —
+`n_trials` is counted off disk instead of being supplied from memory. `RunStore`
+had been recording every experiment under a digest of its parameters, and
+appending to a per-run `history.jsonl` on each save, all along; it simply was
+not being read as a trial ledger. A trial is a distinct `(run_id, commit)` pair,
+which counts a re-run under changed code as the extra look it is. Measured on
+the four stored small-account runs: variance 0.0011, `E[max | no edge]` 0.034 —
+so at n=4 the correction is nearly nothing, which is the honest answer and also
+the point. The number starts to bite in the hundreds, which is exactly where an
+automated search would put it.
+
+The remaining half is what the paper actually asks for: variance across CPCV
+*paths* rather than across saved runs. The ledger is the input that was missing;
+the path reconstructor still is. And the count is a **floor** — a backtest run
+in a notebook and never saved is invisible to it.
+
 Reference implementation to read, not vendor: `eslazarev/purged-cross-validation`
 (`purgedcv`), which implements purge, embargo, `PurgedKFold`,
 `CombinatorialPurgedCV`, `reconstruct_paths`, PSR, DSR, and minimum track record

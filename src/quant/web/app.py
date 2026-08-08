@@ -443,9 +443,18 @@ def register_api(
                     "days_held": t.days_held,
                     "mfe": t.mfe,
                     "mae": t.mae,
+                    "exit_reason": t.exit_reason,
                 }
                 for t in metrics.trades()
             ]
+        )
+
+    @app.get("/api/exit-reasons")
+    def api_exit_reasons() -> JSONResponse:
+        """How closed trades ended. The shape of this distribution is the point
+        — see :meth:`~quant.web.metrics.MetricsView.exit_reason_counts`."""
+        return JSONResponse(
+            [{"reason": reason, "n": n} for reason, n in metrics.exit_reason_counts()]
         )
 
     @app.get("/api/instruments")

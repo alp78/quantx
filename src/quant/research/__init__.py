@@ -25,6 +25,7 @@ from quant.research.selection import (
     select_plateau,
 )
 from quant.research.synthetic import mean_reverting_bars, ou_process, random_walk_bars
+from quant.research.trials import Trial, TrialCensus, census
 from quant.research.walkforward import Fold, WalkForwardResult, make_folds, walk_forward
 
 __all__ = [
@@ -39,8 +40,11 @@ __all__ = [
     "PortfolioResult",
     "PortfolioTrade",
     "Trade",
+    "Trial",
+    "TrialCensus",
     "WalkForwardResult",
     "cagr",
+    "census",
     "convert_equity",
     "deflated_sharpe",
     "expand_grid",

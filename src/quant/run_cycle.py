@@ -49,6 +49,7 @@ from quant.execution.plan import Plan, SystemPlanner, rules_for
 from quant.notify.telegram import TelegramNotifier, format_digest
 from quant.ops.metrics import (
     CycleMetrics,
+    ExitReasonRow,
     MetricsStore,
     ShortfallRow,
     positions_from_state,
@@ -605,6 +606,24 @@ def record_metrics(
         ]
         record(store, "intents", lambda: store.record_intents(intents))
 
+        # Why each position was decided out. `Exit.reason` has always existed
+        # and has always been thrown away after the order was placed, which is
+        # what made a closed trade a bare P&L number afterwards.
+        reasons = [
+            ExitReasonRow(
+                client_order_id=str(
+                    client_order_id(cycle_id, args.system, exit_.symbol, OrderSide.SELL)
+                ),
+                cycle_id=cycle_id,
+                symbol=exit_.symbol,
+                reason=exit_.reason,
+                decided_at=at,
+                price=None if exit_.price is None else Decimal(str(exit_.price)),
+            )
+            for exit_ in plan.exits
+        ]
+        record(store, "exits", lambda: store.record_exits(reasons))
+
     # Stitch fills onto whatever intents are still open — including intents
     # recorded days ago, which is the normal case for a system that submits
     # after the close and fills at the next open.
@@ -616,10 +635,16 @@ def record_metrics(
     record(store, "shortfall", lambda: _log_settled(store.settle_fills(fills)))
 
     def _trades() -> None:
+        matched = closed_trades(args.state_dir / "orders.sqlite")
+        # One lookup for every closing order rather than one per trade: a single
+        # sell can close several FIFO lots, so the ids repeat.
+        reasons = store.exit_reasons([t.exit_order_id for t in matched if t.exit_order_id])
         rows = []
-        for trade in closed_trades(args.state_dir / "orders.sqlite"):
+        for trade in matched:
             mfe, mae = store.excursions(trade.symbol, trade.entry_at, trade.exit_at)
-            rows.append(trade.as_row(mfe=mfe, mae=mae))
+            rows.append(
+                trade.as_row(mfe=mfe, mae=mae, exit_reason=reasons.get(trade.exit_order_id))
+            )
         if rows:
             store.record_trades(rows)
 
