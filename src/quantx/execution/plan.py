@@ -26,7 +26,7 @@ decide *when* to run — the caller supplies the bar.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -156,11 +156,26 @@ class SystemPlanner:
         *,
         equity: float,
         cash: float,
+        also_exit: Collection[Symbol] = (),
     ) -> Plan:
+        """Decide the book for the bar after ``bar``.
+
+        ``also_exit`` names positions to close whatever their stops say: the
+        ones a person has taken off their list of picks. It is how a human
+        decision to sell reaches the plan, and it goes through the same exit
+        path as a stop so that it is journalled, reported and never bought
+        back in the same cycle. A backtest never passes it.
+        """
         book = dict(positions)
 
         # 1. exits
         exits = evaluate_exits(book, quotes_at(panel, bar, book), bar, policy=self.stop_policy)
+        stopped = {closing.symbol for closing in exits}
+        exits += [
+            Exit(symbol, "removed", None)
+            for symbol in sorted(also_exit, key=str)
+            if symbol in book and symbol not in stopped
+        ]
         exiting = {closing.symbol for closing in exits}
         for closing in exits:
             logger.info("exit {} — {}", closing.symbol, closing.reason)

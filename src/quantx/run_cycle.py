@@ -56,10 +56,12 @@ from quantx.ops.metrics import (
     record,
 )
 from quantx.ops.trades import closed_trades
+from quantx.picks import PickBook
 from quantx.research.panel import Panel
 from quantx.research.portfolio import PortfolioStrategy
 from quantx.risk.kill_switch import KillSwitch
 from quantx.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quantx.strategies.picks import UserPicks
 from quantx.strategies.targets import PositionState, StopPolicy
 from quantx.types import OrderSide, Symbol, Timeframe
 
@@ -68,6 +70,7 @@ __all__ = [
     "FRACTIONAL_LOT_DECIMAL",
     "LIVE_HISTORY_YEARS",
     "MAX_BAR_AGE",
+    "PICKS",
     "STRATEGIES",
     "TRADED_SYSTEM",
     "build_parser",
@@ -87,6 +90,16 @@ STRATEGIES: dict[str, type[LongTrendHighMomentum] | type[LongTrendLowVolatility]
     "1": LongTrendHighMomentum,
     "4": LongTrendLowVolatility,
 }
+
+#: ``--strategy picks``: trade the stocks a person picked, not a ranking of the
+#: market. Not in ``STRATEGIES`` because it is not a system with rules of its
+#: own to instantiate — its candidates come from ``state/picks.json``, which
+#: only a person writes to. See :mod:`quantx.strategies.picks`.
+PICKS = "picks"
+
+#: Bars a pick needs before it can be traded. Far below ``WARMUP``: picks use
+#: no indicator, so a company listed last month is as tradable as any other.
+PICK_MIN_BARS = 2
 
 #: The system this project actually trades.
 #:
@@ -178,14 +191,32 @@ def load_targets(path: Path | None) -> dict[Symbol, Decimal]:
     return {Symbol(k): Decimal(str(v)) for k, v in payload.items()}
 
 
-def load_panel(store: BarStore, start: datetime) -> tuple[Panel, pd.Series]:
-    """The universe and the benchmark, as of now."""
+def load_panel(
+    store: BarStore,
+    start: datetime,
+    *,
+    symbols: Sequence[Symbol] | None = None,
+    min_bars: int = WARMUP,
+) -> tuple[Panel, pd.Series]:
+    """The universe and the benchmark, as of now.
+
+    ``symbols`` replaces the stored universe with a short list — a person's
+    picks and whatever is still held — so that trading five chosen stocks does
+    not need the history of twenty thousand.
+    """
     bars: dict[Symbol, pd.DataFrame] = {}
-    for symbol in load_universe(UNIVERSE_PATH):
+    for symbol in load_universe(UNIVERSE_PATH) if symbols is None else symbols:
         frame = store.read("eodhd", symbol, Timeframe.D1, since=start)
-        if len(frame) >= WARMUP:
+        if len(frame) >= min_bars:
             bars[symbol] = frame
+        elif symbols is not None:
+            logger.warning("{} has no usable price history in the store; skipped", symbol)
     if not bars:
+        if symbols is not None:
+            raise SystemExit(
+                "none of your picks has prices in the store — add them again with "
+                "quantx picks add, which downloads their history"
+            )
         raise SystemExit("no symbols in the store — run quantx universe first")
 
     benchmark = store.read("eodhd", BENCHMARK, Timeframe.D1, since=start)
@@ -672,6 +703,28 @@ def _marks(panel: Panel | None, book: Mapping[Symbol, PositionState]) -> dict[Sy
     return marks
 
 
+def _mark_simulator(broker: Broker, panel: Panel) -> None:
+    """Give a simulated venue tonight's closes to fill at.
+
+    A real venue has prices of its own. The built-in simulator has only what it
+    is told, and the cycle used to tell it nothing: ``--venue paper`` with a
+    strategy raised ``no price set`` on its first order, so the mode offered as
+    the safe way to start could not place a single simulated trade. Probed
+    rather than required, like every other optional capability of a broker.
+    """
+    mark = getattr(broker, "set_prices", None)
+    if mark is None or panel.n_bars == 0:
+        return
+    last = panel.close.iloc[-1]
+    mark(
+        {
+            Symbol(str(symbol)): Decimal(str(value))
+            for symbol, value in last.items()
+            if pd.notna(value) and value > 0
+        }
+    )
+
+
 def _log_settled(count: int) -> None:
     if count:
         logger.info("metrics: {} order(s) settled against their planned price", count)
@@ -686,6 +739,7 @@ def plan_targets(
     *,
     stop_policy: StopPolicy,
     lot_size: float = FRACTIONAL_LOT,
+    also_exit: Sequence[Symbol] = (),
 ) -> Plan:
     """Run the system over the latest bar and return the whole plan.
 
@@ -709,6 +763,7 @@ def plan_targets(
         held,
         equity=float(broker.get_equity()),
         cash=float(broker.get_cash()),
+        also_exit=also_exit,
     )
     logger.info("planned {}", plan)
     return plan
@@ -742,11 +797,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--targets", type=Path, default=None)
     parser.add_argument(
         "--strategy",
-        choices=sorted(STRATEGIES),
+        choices=[*sorted(STRATEGIES), PICKS],
         default=None,
         help="compute targets from this system instead of reading --targets. "
         "Uses the same decision code as the backtest; see quantx.execution.plan. "
-        f"System {TRADED_SYSTEM} is the one this project trades — see docs/LANDSCAPE.md.",
+        f"System {TRADED_SYSTEM} is the rule-based system this project trades — see "
+        f"docs/LANDSCAPE.md. '{PICKS}' trades the stocks you chose with quantx picks, "
+        "under the same sizing, stops and kill switch.",
     )
     parser.add_argument(
         "--stop-policy",
@@ -828,7 +885,16 @@ def main(argv: list[str] | None = None) -> int:
         raise
 
 
-def _run(args: argparse.Namespace) -> int:
+def _retire_picks(picks: PickBook, exits: Mapping[Symbol, str], *, today: date) -> None:
+    """Close the picks tonight's plan is selling, and write that down first."""
+    retired = picks.settle(exits, today=today)
+    if retired:
+        picks.save()
+    for pick in retired:
+        logger.info("pick {} retired — {}", pick.symbol, pick.closed_reason)
+
+
+def _run(args: argparse.Namespace) -> int:  # noqa: PLR0912, PLR0915 — one cycle, in order
     if args.strategy and args.targets:
         raise SystemExit("--strategy and --targets are alternatives; pass one")
     if not args.strategy and not args.targets:
@@ -848,7 +914,7 @@ def _run(args: argparse.Namespace) -> int:
     # or a book built by System 1 is recorded under system4 and the audit trail
     # says something untrue about where a position came from.
     if args.strategy:
-        args.system = f"system{args.strategy}"
+        args.system = PICKS if args.strategy == PICKS else f"system{args.strategy}"
 
     now = datetime.now(UTC)
     cycle_id = args.cycle_id or f"{now:%Y%m%d}"
@@ -896,22 +962,43 @@ def _run(args: argparse.Namespace) -> int:
     panel: Panel | None = None
     planned_state: dict[Symbol, PositionState] | None = None
     calendar: list[datetime] = []
-    if args.strategy and halted is None:
+
+    # The stocks a person chose, when that is what is being traded. Loaded
+    # here and nowhere earlier: nothing above this line may depend on them.
+    picks = PickBook(args.state_dir / "picks.json") if args.strategy == PICKS else None
+    wanted = picks.symbols_to_load(broker.get_positions()) if picks is not None else None
+    if picks is not None and halted is not None and not args.dry_run:
+        # The kill switch is closing everything. Picks that survived it would
+        # all be bought back the night someone re-arms, at the bottom of the
+        # drawdown that tripped it and without anyone having chosen them again.
+        _retire_picks(picks, dict.fromkeys(wanted or (), "kill switch"), today=now.date())
+
+    if picks is not None and halted is None and not wanted:
+        logger.info(
+            "no picks and nothing held — nothing to do. `quantx recommend` proposes "
+            "stocks and `quantx picks add` chooses them."
+        )
+    elif args.strategy and halted is None:
         start_year = args.start if args.start is not None else now.year - LIVE_HISTORY_YEARS
         panel, benchmark = load_panel(
-            BarStore(settings.parquet_dir), datetime(start_year, 1, 1, tzinfo=UTC)
+            BarStore(settings.parquet_dir),
+            datetime(start_year, 1, 1, tzinfo=UTC),
+            symbols=wanted,
+            min_bars=WARMUP if picks is None else PICK_MIN_BARS,
         )
         logger.info("{}", panel)
         check_freshness(panel, now=now, session=last_closed_session(broker, now=now))
+        _mark_simulator(broker, panel)
         calendar = list(panel.index)
         plan = plan_targets(
-            STRATEGIES[args.strategy](),
+            STRATEGIES[args.strategy]() if picks is None else UserPicks(picks=picks.active()),
             panel,
             benchmark,
             journal,
             broker,
             stop_policy=StopPolicy(args.stop_policy),
             lot_size=float(lot),
+            also_exit=() if picks is None else picks.selling(),
         )
         targets, planned_state = plan.targets, plan.positions
 
@@ -943,6 +1030,11 @@ def _run(args: argparse.Namespace) -> int:
 
     if plan is not None:
         check_decisions_survive(plan, target_to_orders(targets, cycle.committed(), lot_size=lot))
+
+    if picks is not None and plan is not None:
+        # Before the orders go, and on disk: see PickBook.settle for why the
+        # other order could buy back tomorrow what is being sold tonight.
+        _retire_picks(picks, {e.symbol: e.reason for e in plan.exits}, today=now.date())
 
     report = cycle.run(
         cycle_id, targets, peak_equity=args.peak_equity, reconciliation=reconciliation

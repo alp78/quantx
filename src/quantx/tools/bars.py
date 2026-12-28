@@ -30,6 +30,7 @@ from quantx.data.bulk import load_universe
 from quantx.data.eodhd_provider import EODHDProvider
 from quantx.data.refresh import MAX_CATCHUP_DAYS, refresh, sessions_to_fetch
 from quantx.data.store import BarStore
+from quantx.picks import PickBook
 from quantx.research.config import BENCHMARK, UNIVERSE_PATH
 from quantx.run_cycle import MAX_BAR_AGE, notify
 from quantx.types import Timeframe
@@ -57,11 +58,18 @@ def main() -> int:
     args = parse_args()
     now = datetime.now(UTC)
 
-    if not UNIVERSE_PATH.exists():
-        raise SystemExit("universe not built — run quantx universe first")
+    # Everything the cycle may be asked to decide on: the stored universe, if
+    # one was built, and the stocks a person picked. A pick whose prices went
+    # stale would be a position whose stop is checked against last week.
+    picks = [p.symbol for p in PickBook(settings.state_dir / "picks.json")]
+    if not UNIVERSE_PATH.exists() and not picks:
+        raise SystemExit(
+            "nothing to refresh — pick stocks with quantx picks add, "
+            "or build the full universe with quantx universe"
+        )
 
     store = BarStore(settings.parquet_dir)
-    universe = load_universe(UNIVERSE_PATH)
+    universe = [*(load_universe(UNIVERSE_PATH) if UNIVERSE_PATH.exists() else []), *picks]
 
     if args.dry_run:
         pending = sessions_to_fetch(store, "eodhd", BENCHMARK, now=now, max_days=args.max_days)

@@ -146,6 +146,10 @@ class Config:
     strategy: str = "4"
     stop_policy: str = "evaluated"
 
+    @property
+    def trades(self) -> str:
+        return "your picks" if self.strategy == "picks" else f"system {self.strategy}"
+
     def cycle_arguments(self, night_of: date) -> list[str]:
         return [
             "cycle",
@@ -710,7 +714,7 @@ def _install(home: Path, config: Config) -> int:
     today = datetime.now(UTC).date()
     print(f"Scheduled with {where}")
     print(f"  folder   {home}")
-    print(f"  trades   {config.venue}, system {config.strategy}")
+    print(f"  trades   {config.venue}, {config.trades}")
     print(
         f"  nightly  bars from {BARS_AT:%H:%M} UTC ({_local(BARS_AT, today)} here), "
         f"cycle from {CYCLE_AT:%H:%M} UTC ({_local(CYCLE_AT, today)} here), Monday to Friday"
@@ -720,7 +724,12 @@ def _install(home: Path, config: Config) -> int:
         print("\n  LIVE — ALPACA_PAPER=false in .env. This schedule sends real orders.")
     elif config.venue == "paper":
         print("\n  The built-in simulator: nothing is sent to any broker.")
-    if not (home / "data" / "universe" / "bensdorp_us.json").is_file():
+    if config.strategy == "picks":
+        if not (home / "state" / "picks.json").is_file():
+            print(
+                "\n  No picks yet. `quantx recommend` proposes stocks; `quantx picks add` chooses."
+            )
+    elif not (home / "data" / "universe" / "bensdorp_us.json").is_file():
         print("\n  No bar store yet. Run `quantx universe` once, or every night will fail.")
     print("\nCheck on it with `quantx schedule status`; stop it with `quantx schedule remove`.")
     return 0
@@ -745,7 +754,7 @@ def _status(home: Path) -> int:
     print(f"Folder      {home}")
     if config:
         live = "  (LIVE — real orders)" if config.venue == "alpaca" and _is_live(home) else ""
-        print(f"Trades      {config.venue}, system {config.strategy}{live}")
+        print(f"Trades      {config.venue}, {config.trades}{live}")
     last = state.data.get("last_tick")
     print(f"Last check  {_ago(last, now) if last else 'never'}")
     if registered and last and now - datetime.fromisoformat(last) > timedelta(hours=3):
@@ -800,7 +809,13 @@ def main(argv: list[str] | None = None) -> int:
         help="paper is the built-in simulator and sends nothing anywhere. alpaca "
         "is your Alpaca account: its paper side unless ALPACA_PAPER=false in .env",
     )
-    install.add_argument("--strategy", choices=("1", "4"), default="4")
+    install.add_argument(
+        "--strategy",
+        choices=("1", "4", "picks"),
+        default="4",
+        help="4 is the rule-based trend system; picks trades the stocks you chose "
+        "with quantx picks",
+    )
     install.add_argument("--stop-policy", choices=("evaluated", "resting"), default="evaluated")
     commands.add_parser("status", help="whether it is registered, and what ran last")
     commands.add_parser("remove", help="unregister the nightly job")

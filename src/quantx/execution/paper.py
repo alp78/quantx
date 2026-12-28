@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -171,6 +172,15 @@ class PaperBroker:
 
     def set_price(self, symbol: Symbol, price: Decimal) -> None:
         self._prices[symbol] = price
+        self._save()
+
+    def set_prices(self, prices: Mapping[Symbol, Decimal]) -> None:
+        """Mark many symbols at once, writing the state once.
+
+        The nightly cycle hands over the close of every symbol it loaded;
+        through :meth:`set_price` that would be one file write per symbol.
+        """
+        self._prices.update(prices)
         self._save()
 
     def _price_of(self, symbol: Symbol) -> Decimal:
