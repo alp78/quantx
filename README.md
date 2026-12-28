@@ -10,13 +10,13 @@
 ![Claude recommends, you pick](https://img.shields.io/badge/AI-Claude_recommends%2C_you_pick-8F7BFF)
 ![Paper trading by default](https://img.shields.io/badge/orders-paper_by_default-10B981)
 
-**AI-assisted automated trading for US-listed stocks.** Claude recommends, you pick, and QuantX trades what you picked by rule: it sizes each position, keeps a stop under it, sells when the stop is hit and stops itself when the account falls too far. Each decision is recorded with what the system saw when it made it, so the dashboard can explain why a position is held and what has to happen for it to be sold.
+AI-assisted automated trading for US-listed stocks. Claude recommends, you pick, and QuantX trades what you picked by rule: it sizes each position, keeps a stop under it, sells when the stop is hit and stops itself when the account falls too far. Each decision is recorded with what the system saw when it made it, so the dashboard can explain why a position is held and what has to happen for it to be sold.
 
-- **The AI suggests and never trades.** `quantx recommend` asks Claude for stocks that fit what you are looking for and checks each one against its price history. Nothing is bought until you pick it, and no model can send an order
-- **Any stock or fund listed in the US.** Or let the built-in trend-following system choose from the whole market, by fixed rules that were measured on 25 years of data
-- **Free and open source**, under the [Apache 2.0 licence](LICENSE)
-- **Runs on macOS, Linux and Windows.** One command installs it, and one more hands the nightly run to the system's own scheduler. No daemon, no message queue, no cloud account
-- **Your broker keys and your order journal stay on your machine.** The dashboard cannot place an order and listens on localhost only
+- **AI limited to suggestions:** `quantx recommend` asks Claude for stocks and checks each one against its price history, but no model can send an order.
+- **Any stock or fund listed in the US:** you pick them, or the built-in trend-following system chooses from the whole market by fixed rules, measured on 25 years of data.
+- **Free and open source:** the code is published under the [Apache 2.0 licence](LICENSE).
+- **macOS, Linux and Windows:** one command installs QuantX, and one more hands the nightly run to the system's own scheduler.
+- **Broker keys and order journal on your machine:** the dashboard cannot place an order and listens on localhost only.
 
 ![The QuantX overview page: account equity, the kill switch meter, the positions closest to their stops and the recent cycles](docs/screenshots/overview.png)
 
@@ -68,7 +68,9 @@ flowchart LR
     E -->|quantx picks add| F[The engine trades:<br/>size, stop, sell]
 ```
 
-**1. Ask.** Say what you are looking for, or say nothing and get established companies and broad funds in a steady uptrend.
+### 1. The request
+
+Say what you are looking for, or say nothing and get established companies and broad funds in a steady uptrend.
 
 ```bash
 quantx recommend "profitable US chip makers and one broad fund"
@@ -113,7 +115,9 @@ it knows about a company is as old as its training. Not investment advice.
 
 The tickers and the wording above are invented for this page. A real run names real companies.
 
-**2. Pick.** Choose the ones you want, from the shortlist or from your own head. This is the only command that puts a stock on the list, and only you run it.
+### 2. Your pick
+
+Choose the ones you want, from the shortlist or from your own head. This is the only command that puts a stock on the list, and only you run it.
 
 ```bash
 quantx picks add NVDA MSFT          # downloads each stock's price history
@@ -121,7 +125,9 @@ quantx picks                        # the list, and what became of each pick
 quantx picks remove NVDA            # stop trading it and sell the position
 ```
 
-**3. It trades.** From the next cycle, each pick is bought with a tenth of the account and held under a stop 20% below its highest close. When a close falls to the stop, the position is sold, and the pick is not bought back unless you pick it again.
+### 3. The trade
+
+From the next cycle, each pick is bought with a tenth of the account and held under a stop 20% below its highest close. When a close falls to the stop, the position is sold, and the pick is not bought back unless you pick it again.
 
 The request to Claude contains your brief, the symbols already on your list and the measured price table. It contains no broker key, no account number and no balance. Nothing in the trading cycle loads the AI code at all, and a test holds that as a fact.
 
@@ -131,12 +137,14 @@ Seven pages, each built around one question. Light and dark themes, usable on a 
 
 | | |
 |---|---|
-| **Overview**, whether today needs you<br/>![Overview](docs/screenshots/overview.png) | **Picks**, what you chose and what Claude suggests<br/>![Picks](docs/screenshots/picks.png) |
+| **Overview**, whether the account needs you<br/>![Overview](docs/screenshots/overview.png) | **Picks**, what you chose and what Claude suggests<br/>![Picks](docs/screenshots/picks.png) |
 | **Book**, what is held and how close each stop is<br/>![Book](docs/screenshots/book.png) | **Inspect**, why the system holds a symbol<br/>![Inspect](docs/screenshots/inspect.png) |
 | **Trades**, how the closed trades ended<br/>![Trades](docs/screenshots/trades.png) | **Execution**, what each fill cost against the plan<br/>![Execution](docs/screenshots/execution.png) |
 | **System**, every cycle and why candidates fell away<br/>![System](docs/screenshots/system.png) | |
 
-**Inspect is the page the dashboard exists for.** A candlestick chart with a moving average is available anywhere. What can only be drawn here is the rest: the 200-day average the symbol had to close above to be eligible, the ATR band its first stop was sized from, the stop currently in force, and every fill this account made, on the bar it happened. The indicators are computed by the same functions the strategy calls, so the chart cannot drift away from the system it explains.
+### The Inspect page
+
+Inspect is the page the dashboard exists for. A candlestick chart with a moving average is available anywhere. What can only be drawn here is the rest: the 200-day average the symbol had to close above to be eligible, the ATR band its first stop was sized from, the stop currently in force, and every fill this account made, on the bar it happened. The indicators are computed by the same functions the strategy calls, so the chart cannot drift away from the system it explains.
 
 <p>
   <img src="docs/screenshots/overview-light.png" alt="The overview page in the light theme" width="66%" />
@@ -161,17 +169,37 @@ flowchart LR
     G --> H[Record metrics,<br/>send digest]
 ```
 
-1. **Refresh.** The scheduled job fetches the day's bars. A split or dividend rewrites a symbol's whole history at the vendor, so those symbols are fetched again in full rather than appended to.
-2. **Reconcile.** Before anything else, the cycle asks the venue what is really open. The venue is the truth and the local journal is a cache.
-3. **Manage.** Fills are collected and each stop ratchets up with the price. A stop never moves down.
-4. **Check the kill switch.** Drawdown from the recorded peak is compared with three levels. At the last one the book is closed and the system stays stopped until a person re-arms it.
-5. **Decide.** The candidates are the stocks you picked, in the order you picked them, or with the trend system a ranking of the whole market. Everything after that is the same code: a pure function from bars to target positions, which also drives the backtest, with a test that replays one against the other.
-6. **Journal, then send.** Every order is written to disk and synced before it leaves. If the process dies at the worst moment, the next run finds the intent and asks the venue what happened.
-7. **Record.** Equity, positions, execution cost and the reasons candidates were not taken go to a separate metrics database that the dashboard reads.
+1. **Refresh**
+
+   The scheduled job fetches the day's bars. A split or dividend rewrites a symbol's whole history at the vendor, so those symbols are fetched again in full rather than appended to.
+
+2. **Reconcile**
+
+   Before anything else, the cycle asks the venue what is really open. The venue is the truth and the local journal is a cache.
+
+3. **Manage**
+
+   Fills are collected and each stop ratchets up with the price. A stop never moves down.
+
+4. **Check the kill switch**
+
+   Drawdown from the recorded peak is compared with three levels. At the last one the book is closed and the system stays stopped until a person re-arms it.
+
+5. **Decide**
+
+   The candidates are the stocks you picked, in the order you picked them, or with the trend system a ranking of the whole market. Everything after that is the same code: a pure function from bars to target positions, which also drives the backtest, with a test that replays one against the other.
+
+6. **Journal, then send**
+
+   Every order is written to disk and synced before it leaves. If the process dies at the worst moment, the next run finds the intent and asks the venue what happened.
+
+7. **Record**
+
+   Equity, positions, execution cost and the reasons candidates were not taken go to a separate metrics database that the dashboard reads.
 
 The process starts, runs one cycle and exits. A crash looks the same as a normal exit, so recovery needs no special path.
 
-## What it trades
+## The two ways to choose stocks
 
 Two ways to decide what is held. Sizing, stops, the kill switch and everything about execution are shared.
 
@@ -179,34 +207,52 @@ Two ways to decide what is held. Sizing, stops, the kill switch and everything a
 
 `--strategy picks` trades the stocks you chose with `quantx picks add`, whether the idea was Claude's or yours.
 
-| Rule | Value |
-|---|---|
-| Universe | Any stock or fund listed in the US that you picked |
-| Entry | At the next cycle, first picked first, as slots and cash allow |
-| Book | Ten positions, a tenth of the account each |
-| Stop | 20% below the fill, then 20% below the highest close since |
-| Exit | A close at or below the stop sells at the next open. Removing a pick sells it too |
-| Re-entry | Never on its own. A pick that was stopped out stays out until you pick it again |
-| Kill switch | A flatten retires every pick, so that re-arming does not buy the list back at the bottom |
+**Universe**
+
+- Any stock or fund listed in the US that you picked
+
+**Entry**
+
+- At the next cycle, first picked first, as slots and cash allow
+
+**Book**
+
+- Ten positions, a tenth of the account each
+
+**Stop**
+
+- 20% below the fill, then 20% below the highest close since
+
+**Exit**
+
+- A close at or below the stop sells at the next open.
+- Removing a pick sells it too.
+
+**Re-entry**
+
+- A pick is never bought again on its own.
+- A pick that was stopped out stays out until you pick it again.
+
+**Kill switch**
+
+- A flatten retires every pick, so that re-arming does not reopen the same positions at the bottom
 
 There is no market filter and no setup rule: whether now is a good moment to own the stock is the judgement you made by picking it. What the engine adds is what a person is bad at, the same size every time, a stop that only moves up, and selling when it is hit.
 
-**There is no backtest of picks, and there cannot be one.** Their result depends on choices that have not been made yet. The numbers below describe the trend system and say nothing about your picks.
+There is no backtest of picks, and there cannot be one. Their result depends on choices that have not been made yet. The numbers below describe the trend system and say nothing about your picks.
 
 ### The trend system
 
 `--strategy 4` chooses for you: a long-only trend system on liquid US stocks, after the "long trend, low volatility" rules published by Laurens Bensdorp. No AI is involved.
 
-| Rule | Value |
-|---|---|
-| Universe | US common stocks with more than $100M average daily dollar volume over 50 days |
-| Market filter | SPY above its 200-day average |
-| Setup | Close above the stock's own 200-day average, annualised volatility between 10% and 40% |
-| Ranking | Lowest 4-day RSI first |
-| Book | Ten positions, 2% of equity at risk in each, capped at 10% of equity |
-| First stop | 1.5 × ATR(40) below the fill |
-| Trailing stop | 20% below the highest close since entry |
-| Exit | A close below the stop sells at the next open |
+- **Universe:** US common stocks with more than $100M average daily dollar volume over 50 days
+- **Market filter:** SPY above its 200-day average
+- **Setup:** close above the stock's own 200-day average, annualised volatility between 10% and 40%
+- **Ranking:** lowest 4-day RSI first
+- **Book:** ten positions, 2% of equity at risk in each, capped at 10% of equity
+- **First stop:** 1.5 × ATR(40) below the fill
+- **Trailing stop:** 20% below the highest close since entry
+- **Exit:** a close below the stop sells at the next open
 
 Measured on 1995 to 2019 with delisted stocks included, this system returned 12.1% a year with a worst drawdown of 21.2%, against a published 13.3% and 21.1%. A permutation test over the whole pipeline put the result beyond every one of 200 shuffled markets. A second system from the same source was implemented, measured and dropped, because most of its record came from the late 1990s. [docs/LANDSCAPE.md](docs/LANDSCAPE.md) has the numbers, including the ones that did not flatter the system.
 
@@ -216,15 +262,36 @@ Use one way or the other in a folder, not both: they share the account and its t
 
 Start on paper, and stay there until you have watched it for a while.
 
-### What you need
+### Accounts and equipment
 
-| What | Why | Cost | Where |
-|---|---|---|---|
-| **An EODHD account** | The daily prices every stop is checked against, and the facts every suggestion is checked against. QuantX downloads the history of what you pick and the latest session every night, so the plan has to stay active while the system runs | A paid end-of-day plan. The free plan has neither the history nor the bulk download QuantX uses | [eodhd.com](https://eodhd.com) |
-| **An Alpaca account** | The broker that holds the positions and takes the orders | Free. A paper account needs no deposit and trades pretend money at real prices | [alpaca.markets](https://alpaca.markets) |
-| **A Claude account**, for suggestions | `quantx recommend` asks Claude. Not needed if you pick on your own or use the trend system | Pay per use: each `quantx recommend` is two requests. Nothing else calls Claude, and never on a schedule | Sign in once with `ant auth login` ([the ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)), or put an API key from [platform.claude.com](https://platform.claude.com) in `.env` |
-| **A computer that is on once a day** | The nightly run is due after the US close and can be caught up until noon UTC the next trading day. A laptop that sleeps at night does it when it is next opened | | |
-| **A Telegram account**, optional | A message on your phone when a night needs you | Free | The steps are written in `.env` |
+**An EODHD account**
+
+- It supplies the daily prices that every stop and every suggestion is checked against.
+- QuantX downloads the history of what you pick, then the latest session every night, so the plan has to stay active while the system runs.
+- It needs a paid end-of-day plan. The free plan has neither the history nor the bulk download QuantX uses.
+- Sign up at [eodhd.com](https://eodhd.com).
+
+**An Alpaca account**
+
+- Alpaca is the broker that holds the positions and takes the orders.
+- It is free. A paper account needs no deposit and trades pretend money at real prices.
+- Sign up at [alpaca.markets](https://alpaca.markets).
+
+**A Claude account, for suggestions**
+
+- `quantx recommend` asks Claude. You do not need the account if you pick on your own or use the trend system.
+- You pay per use: each `quantx recommend` is two requests. Nothing else calls Claude.
+- Sign in once with `ant auth login` ([the ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)), or put an API key from [platform.claude.com](https://platform.claude.com) in `.env`.
+
+**A computer that is on once a day**
+
+- The nightly run is due after the US close and can be caught up until noon UTC the next trading day.
+- A laptop that sleeps at night does the run when it is next opened.
+
+**A Telegram account, optional**
+
+- QuantX sends a message to your phone when a night needs you.
+- It is free, and the steps are written in `.env`.
 
 Live trading needs the same Alpaca account, funded, and its separate live keys.
 
@@ -270,19 +337,19 @@ quantx init --check
 
 ### First run
 
-1. **Ask for suggestions**, or skip this and pick on your own.
+1. **Ask for suggestions**, or skip this step and pick on your own.
 
    ```bash
    quantx recommend
    ```
 
-2. **Pick.** Each pick's price history is downloaded as you add it, which takes seconds.
+2. **Pick:** each pick's price history is downloaded as you add it, which takes seconds.
 
    ```bash
    quantx picks add NVDA MSFT
    ```
 
-3. **Decide without sending.** A dry run goes through a whole cycle and shows the orders it would place.
+3. **Decide without sending:** a dry run goes through a whole cycle and shows the orders it would place.
 
    ```bash
    quantx cycle --venue alpaca --strategy picks --dry-run
@@ -295,7 +362,7 @@ quantx init --check
    quantx status --venue alpaca
    ```
 
-5. **Look at it.** The dashboard reads the same folder.
+5. **Open the dashboard:** it reads the same folder.
 
    ```bash
    quantx web
@@ -314,11 +381,30 @@ quantx schedule status      # is it registered, when did it last check, what did
 quantx schedule remove      # stop it; the folder is untouched
 ```
 
-- **A night the computer slept through is caught up** the next time it is on, until noon UTC on the next trading day. That is before the US market opens, so a late run still places its orders for the open. After that the night is skipped.
-- **The cycle is tried once a night.** If it fails it is not retried: the next night starts by asking the broker what is really there.
-- **Claude is never called on a schedule.** The nightly job trades the list as it stands. Asking for new suggestions and changing the list are things you do.
-- **Without `--venue alpaca`** the schedule uses the built-in simulator, which fills at the last close and sends nothing to any broker.
-- **On a Mac**, keep the folder out of Documents, Desktop and iCloud Drive, which macOS closes to background jobs. The default `~/quantx` is fine.
+**A night the computer slept through**
+
+- The job catches up the next time the computer is on, until noon UTC on the next trading day.
+- That is before the US market opens, so a late run still places its orders for the open.
+- After that, the night is skipped.
+
+**A cycle that fails**
+
+- The cycle is tried once a night and is not retried.
+- The next night starts by asking the broker what is really there.
+
+**Calls to Claude**
+
+- Claude is never called on a schedule: the nightly job trades the list as it stands.
+- Asking for new suggestions and changing the list are things you do.
+
+**The simulator**
+
+- Without `--venue alpaca`, the schedule uses the built-in simulator, which fills at the last close and sends nothing to any broker.
+
+**The folder on a Mac**
+
+- Keep it out of Documents, Desktop and iCloud Drive, which macOS closes to background jobs.
+- The default `~/quantx` is fine.
 
 On a server, [deploy/README.md](deploy/README.md) has hand-written systemd units that also confine each process to the folders it needs.
 
@@ -338,33 +424,64 @@ A live order needs two switches set by hand: `--venue alpaca` on the command lin
 
 ### Commands
 
-| Command | What it does |
-|---|---|
-| `quantx demo` | The dashboard on synthetic data |
-| `quantx init` | Set up a folder, and say what is missing |
-| `quantx recommend` | Ask Claude for stocks worth picking, with a reason and a risk for each |
-| `quantx picks` | The stocks you chose to trade: list, add, remove |
-| `quantx web` | The read-only dashboard, on localhost |
-| `quantx cycle` | Run one trading cycle and exit |
-| `quantx schedule` | Register, inspect or remove the nightly job |
-| `quantx bars`, `quantx universe` | Refresh the price history, or build it |
-| `quantx status` | What the journal believes against what the venue says |
-| `quantx flatten` | Close every position at the venue |
-| `quantx rearm` | Show or clear a halt left by the kill switch |
-| `quantx postmortem` | The weekly read of what needs attention |
+- `quantx demo`: the dashboard on synthetic data
+- `quantx init`: set up a folder, and say what is missing
+- `quantx recommend`: ask Claude for stocks worth picking, with a reason and a risk for each
+- `quantx picks`: the stocks you chose to trade, with commands to list, add and remove them
+- `quantx web`: the read-only dashboard, on localhost
+- `quantx cycle`: run one trading cycle and exit
+- `quantx schedule`: register, inspect or remove the nightly job
+- `quantx bars`, `quantx universe`: refresh the price history, or build it
+- `quantx status`: what the journal believes against what the venue says
+- `quantx flatten`: close every position at the venue
+- `quantx rearm`: show or clear a halt left by the kill switch
+- `quantx postmortem`: the weekly read of what needs attention
 
 Each one explains itself with `--help`.
 
-## What is worth reading in the code
+## Design choices worth reading in the code
 
-- **Crash recovery that is tested by killing the process.** Order ids are derived from the decision, not generated when sending, so a replayed cycle computes the same ids and nothing is sent twice. `tests/test_recovery.py` sends a real `SIGKILL` at both dangerous instants and asserts exactly one fill.
-- **A kill switch that cannot be argued with.** Three levels from one setting. A flatten latches, and clearing it resets the peak in the same recorded step, so the system cannot restart into the same breach.
-- **Two switches before real money.** A live order needs `--venue alpaca` and `ALPACA_PAPER=false`. One typo is not enough.
-- **A dashboard that cannot write.** Both databases are opened read-only, there is no `POST` route, and the systemd unit has no writable path and no network beyond localhost.
-- **A schedule that reads UTC, not the wall clock.** The US close is not a local time, and a laptop is asleep at midnight. One job checks every fifteen minutes and decides in code what is due, so the same rules hold on launchd, systemd and Task Scheduler, and each night keeps its own id however late it runs.
-- **Data quality before strategy.** A momentum ranker selects for corrupt bars. Bad prints, stub histories and recycled tickers are masked before anything is ranked.
-- **Research that tries to prove itself wrong.** Walk-forward with purging and an embargo sized to the holding period, deflated Sharpe with trials counted off disk, permutation tests, and a tax gate for Swiss residents.
-- **A model that can suggest and cannot trade.** Claude proposes; plain arithmetic on prices throws out what does not hold up; a person picks. The AI package cannot import the pick list, the journal or a broker, the trading cycle never loads it, and both are tests, not intentions. A choice the model makes outside the measured table is discarded.
+**Crash recovery that is tested by killing the process**
+
+- Order ids are derived from the decision, not generated when sending, so a replayed cycle computes the same ids and nothing is sent twice.
+- `tests/test_recovery.py` sends a real `SIGKILL` at both dangerous instants and asserts exactly one fill.
+
+**A kill switch that cannot be argued with**
+
+- One setting defines the three levels.
+- A flatten latches, and clearing it resets the peak in the same recorded step, so the system cannot restart into the same breach.
+
+**Two switches before real money**
+
+- A live order needs `--venue alpaca` and `ALPACA_PAPER=false`.
+- A single typo cannot switch to real money.
+
+**A dashboard that cannot write**
+
+- Both databases are opened read-only, there is no `POST` route, and the systemd unit has no writable path and no network beyond localhost.
+
+**A schedule that reads UTC, not the wall clock**
+
+- The US close is not a local time, and a laptop is asleep at midnight.
+- One job checks every fifteen minutes and decides in code what is due, so the same rules hold on launchd, systemd and Task Scheduler, and each night keeps its own id however late it runs.
+
+**Data quality before strategy**
+
+- A momentum ranker selects for corrupt bars.
+- Bad prints, stub histories and recycled tickers are masked before anything is ranked.
+
+**Research that tries to prove itself wrong**
+
+- Walk-forward with purging and an embargo sized to the holding period
+- Deflated Sharpe ratio, with trials counted off disk
+- Permutation tests
+- A tax gate for Swiss residents
+
+**A model that can suggest and cannot trade**
+
+- Claude proposes; plain arithmetic on prices throws out what does not hold up; a person picks.
+- The AI package cannot import the pick list, the journal or a broker, the trading cycle never loads it, and both are tests, not intentions.
+- A choice the model makes outside the measured table is discarded.
 
 ## Repository
 
@@ -391,7 +508,6 @@ install.ps1       the same for Windows
 scripts/          research only: the backtests behind docs/LANDSCAPE.md
 tests/            the gates: recovery, parity, accounting, null tests
 ```
-
 
 ## Development
 
