@@ -10,13 +10,14 @@
 ![Claude recommends, you pick](https://img.shields.io/badge/AI-Claude_recommends%2C_you_pick-8F7BFF)
 ![Paper trading by default](https://img.shields.io/badge/orders-paper_by_default-10B981)
 
-AI-assisted automated trading for US-listed stocks. Claude recommends, you pick, and QuantX trades what you picked by rule: it sizes each position, keeps a stop under it, sells when the stop is hit and stops itself when the account falls too far. Each decision is recorded with what the system saw when it made it, so the dashboard can explain why a position is held and what has to happen for it to be sold.
+An AI-powered automated trading system for the US stock market. Claude finds the stocks, you pick the ones to trade, and the engine does the rest every trading day: it buys, sizes each position, lets profits run under a stop that only moves up, cuts losses when the stop is hit, and shuts itself down when the account falls too far.
 
-- **AI limited to suggestions:** `quantx recommend` asks Claude for stocks and checks each one against its price history, but no model can send an order.
-- **Any stock or fund listed in the US:** you pick them, or the built-in trend-following system chooses from the whole market by fixed rules, measured on 25 years of data.
-- **Free and open source:** the code is published under the [Apache 2.0 licence](LICENSE).
-- **macOS, Linux and Windows:** one command installs QuantX, and one more hands the nightly run to the system's own scheduler.
-- **Broker keys and order journal on your machine:** the dashboard cannot place an order and listens on localhost only.
+- **AI stock selection:** say what you are looking for. Claude names candidates, QuantX measures each one against its real price history, and Claude returns a shortlist with a reason and a risk for each. You decide what is traded, and no model can send an order.
+- **Automated trading from entry to exit:** buying, position sizing, trailing stops, selling and reconciliation with the broker run unattended through [Alpaca](https://alpaca.markets), on paper or with real money.
+- **Second engine for the whole market:** it ranks every liquid US stock by trend rules and picks on its own. Backtested on 1995 to 2019 with delisted stocks included, it returned 12.1% a year with a worst drawdown of 21.2%.
+- **Account kill switch:** three levels cut position sizes, stop buying, then close everything until you re-arm it.
+- **Trading dashboard:** equity, profit and loss, positions, stops, AI suggestions and the cost of every fill, on seven pages.
+- **Free software on your own machine:** one command installs QuantX on macOS, Linux and Windows, your broker keys and order journal stay with you, and the code is open under the [Apache 2.0 licence](LICENSE).
 
 ![The QuantX overview page: account equity, the kill switch meter, the positions closest to their stops and the recent cycles](docs/screenshots/overview.png)
 
