@@ -4,6 +4,7 @@
     quantx init                 # set up a folder to run from
     quantx web                  # the dashboard on your own state
     quantx cycle --dry-run      # one trading cycle, deciding without sending
+    quantx schedule install     # run it every night from now on
 
     quantx status --venue alpaca
     quantx flatten --dry-run
@@ -54,6 +55,9 @@ COMMANDS: dict[str, Command] = {
     ),
     "web": Command("quantx.web.__main__", "the read-only dashboard, on localhost", True),
     "cycle": Command("quantx.run_cycle", "run one trading cycle and exit", True),
+    "schedule": Command(
+        "quantx.tools.schedule", "run the nightly work on this computer's own scheduler", True
+    ),
     "bars": Command("quantx.tools.bars", "refresh the bar store with the latest sessions"),
     "universe": Command(
         "quantx.tools.universe", "build the symbol universe and download its history"
@@ -70,7 +74,7 @@ COMMANDS: dict[str, Command] = {
 #: Shown in this order, grouped by what the reader is trying to do.
 _GROUPS = (
     ("Start here", ("demo", "init")),
-    ("Run", ("web", "cycle", "bars", "universe")),
+    ("Run", ("web", "cycle", "schedule", "bars", "universe")),
     ("Operate", ("status", "flatten", "rearm", "postmortem", "telegram")),
 )
 
@@ -96,7 +100,24 @@ def demo_dir() -> Path:
     return Path(tempfile.gettempdir()) / "quantx-demo"
 
 
+def _plain_output() -> None:
+    """Never let a character the terminal cannot show end a command.
+
+    The digest and a few log lines carry an arrow or a warning sign. Python
+    writes to a real Windows console in Unicode, but output that is piped or
+    redirected there is encoded in a legacy code page, and one character
+    outside it raises in the middle of whatever was being reported. A
+    substituted character is a cosmetic fault; an exception out of ``flatten``
+    is not.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _plain_output()
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in {"-h", "--help", "help"}:
         print(_usage())
