@@ -22,12 +22,14 @@ Both scripts are short and meant to be read: [install.sh](../install.sh) and [in
 2. **Install QuantX** from the wheel attached to the release, with every dependency held to the version in that release's `constraints.txt`. Those are the versions the test suite ran against, so an install next year gets what was tested this year.
 3. **Create your folder**, `~/quantx`, with `data/`, `state/` and a `.env` for your keys. An existing `.env` is never overwritten.
 
+The install includes Anthropic's SDK, which `quantx recommend` uses to ask Claude. The trading cycle never loads it.
+
 Nothing needs `sudo` or administrator rights, and nothing is installed outside your home folder.
 
 | Setting | Effect |
 |---|---|
 | `QUANTX_HOME=/some/folder` | Create the folder there, not at `~/quantx` |
-| `QUANTX_VERSION=0.3.0` | Install that release, not the one the script shipped with |
+| `QUANTX_VERSION=0.4.0` | Install that release, not the one the script shipped with |
 | `QUANTX_NO_INIT=1` | Install the command only; create no folder |
 
 ```bash
@@ -40,7 +42,7 @@ Every push installs the freshly built wheel with these scripts on a clean Linux,
 
 ## The same steps by hand
 
-If you would sooner not pipe a script into a shell, these three commands are the whole of it. Replace `0.3.0` with the release you want.
+If you would sooner not pipe a script into a shell, these three commands are the whole of it. Replace `0.4.0` with the release you want.
 
 ```bash
 # 1. uv: see https://docs.astral.sh/uv/getting-started/installation/
@@ -48,8 +50,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 2. QuantX
 uv tool install --python 3.13 \
-  --constraints https://github.com/alp78/quantx/releases/download/v0.3.0/constraints.txt \
-  https://github.com/alp78/quantx/releases/download/v0.3.0/quantx_trader-0.3.0-py3-none-any.whl
+  --constraints https://github.com/alp78/quantx/releases/download/v0.4.0/constraints.txt \
+  https://github.com/alp78/quantx/releases/download/v0.4.0/quantx_trader-0.4.0-py3-none-any.whl
 
 # 3. your folder
 quantx init ~/quantx
@@ -57,16 +59,6 @@ quantx init ~/quantx
 
 > [!WARNING]
 > Do not `pip install quantx`. That name on PyPI belongs to an unrelated project. QuantX is installed from this repository's releases, and its package is called `quantx-trader`.
-
-### The optional narration
-
-`quantx postmortem --narrate` can ask Claude to put the weekly findings into prose. Nothing in the trading path uses it, so its package is not installed by default. To add it, install by hand with one more option, and put `ANTHROPIC_API_KEY` in `.env`:
-
-```bash
-uv tool install --python 3.13 --force --with anthropic \
-  --constraints https://github.com/alp78/quantx/releases/download/v0.3.0/constraints.txt \
-  https://github.com/alp78/quantx/releases/download/v0.3.0/quantx_trader-0.3.0-py3-none-any.whl
-```
 
 ## Where things are
 
@@ -115,7 +107,7 @@ What each run printed is in `logs/schedule.log` in your folder.
 For a look at the demo on a machine that already has uv:
 
 ```bash
-uvx --from https://github.com/alp78/quantx/releases/download/v0.3.0/quantx_trader-0.3.0-py3-none-any.whl quantx demo
+uvx --from https://github.com/alp78/quantx/releases/download/v0.4.0/quantx_trader-0.4.0-py3-none-any.whl quantx demo
 ```
 
 ### Docker
@@ -160,6 +152,10 @@ uv pip install --python .venv/bin/python -r requirements.lock -e .
 **`port 8000 is already in use`.** A dashboard is still running in another window. Stop it there with Ctrl+C, or start this one elsewhere: `quantx demo --port 8001`.
 
 **`quantx schedule status` says the last check was hours ago.** The computer was off or asleep, or the job is not firing. Check it with the system's own tool from the table above, read `logs/schedule.log`, and run `quantx schedule install` again from your folder: it replaces the registration.
+
+**`quantx recommend` says there are no Claude credentials.** Sign in once on this computer with `ant auth login` ([the ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)), or create an API key at [platform.claude.com](https://platform.claude.com) and put it in `.env` as `ANTHROPIC_API_KEY`. Only that command and `quantx postmortem --narrate` use it.
+
+**`quantx recommend` says the account may not use the model.** The default model, Claude Opus 5.6, needs an Anthropic account that keeps data for 30 days; an organisation set to zero data retention cannot use it. Name another: `quantx recommend --model claude-opus-5-5`.
 
 **A command says a file or key is missing.** You are probably in another folder. Every command works on the folder it is run from: `cd ~/quantx` first, then `quantx init --check`.
 

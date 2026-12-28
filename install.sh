@@ -28,7 +28,7 @@
 
 set -eu
 
-VERSION="${QUANTX_VERSION:-0.3.0}"
+VERSION="${QUANTX_VERSION:-0.4.0}"
 REPO="https://github.com/alp78/quantx"
 
 say() {

@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 # Everything runs from one function, called on the last line: a download cut
 # off half way is then a script that does nothing, not half an installation.
 function Install-QuantX {
-    $version = if ($env:QUANTX_VERSION) { $env:QUANTX_VERSION } else { '0.3.0' }
+    $version = if ($env:QUANTX_VERSION) { $env:QUANTX_VERSION } else { '0.4.0' }
     $repo = 'https://github.com/alp78/quantx'
     $release = "$repo/releases/download/v$version"
 
