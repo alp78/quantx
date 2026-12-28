@@ -1,7 +1,7 @@
 """Bring the bar store up to today. The timer runs this before every cycle.
 
-    .venv/bin/quantx bars
-    .venv/bin/quantx bars --dry-run
+    quantx bars
+    quantx bars --dry-run
 
 Without this, nothing refreshes the prices the strategy decides on. That
 failure is quiet in the worst way: the cycle's ``check_freshness`` refuses to

@@ -1,7 +1,7 @@
 """What the system thinks is true, and what the venue says.
 
-    .venv/bin/quantx status --venue alpaca
-    .venv/bin/quantx status --venue paper
+    quantx status --venue alpaca
+    quantx status --venue paper
 
 The first thing to run when something looks wrong, and the body of the daily
 digest. It prints both views side by side: anything the journal and the venue

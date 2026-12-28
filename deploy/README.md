@@ -1,4 +1,13 @@
-# Deployment
+# Deployment on a server
+
+**On your own computer you do not need this page.** `quantx schedule install`
+registers the nightly run with launchd, systemd or Task Scheduler in one
+command, and the [README](../README.md#every-night-from-now-on) explains it.
+
+This page is the other way, for a Linux server that does nothing else:
+hand-written systemd units, one per role, each confined to the folders it
+needs. Use one way or the other, never both — two schedules would trade the
+same account.
 
 A systemd **timer**, not a daemon. The process starts, runs one cycle, and
 exits. That is deliberate:
@@ -44,60 +53,6 @@ sudo loginctl enable-linger "$USER"
 only the first one for a while.** Refreshing bars touches no money; a mistake
 there costs a re-run. The trading timer places orders unattended, and it is
 worth having watched a few cycles by hand before nobody is watching.
-
-## Moving a box from `quant` to `quantx`
-
-The project was called `quant` before it was QuantX. A box set up then has the
-checkout at `~/quant`, an environment in `.quant`, units named `quant*` and a
-package imported as `quant`. None of that stops working on its own — installed
-units are copies — but the two must not run side by side: both would trade the
-same account from the same journal.
-
-**Do it between cycles, with the timers stopped, and take the backup first.**
-
-```bash
-# 1. Stop the old system and confirm nothing is mid-cycle.
-systemctl --user disable --now quant.timer quant-ingest.timer quant-web.service
-systemctl --user status quant.service          # must not be running
-
-# 2. Back up the one irreplaceable file.
-sqlite3 ~/quant/state/orders.sqlite ".backup '$HOME/orders.before-rename.sqlite'"
-
-# 3. Move the folder. state/, data/ and .env move with it, untouched.
-mv ~/quant ~/quantx && cd ~/quantx
-
-# 4. Point it at the new repository and take the new code.
-git remote set-url origin https://github.com/alp78/quantx.git
-git fetch origin && git checkout main && git reset --hard origin/main
-
-# 5. A fresh environment under the new name. The old one has the old path
-#    written into every script in it, so it is replaced rather than moved.
-rm -rf .quant
-uv venv --python 3.13 .venv
-uv pip install --python .venv/bin/python -r requirements.lock -e .
-
-# 6. Look before trading. Nothing here sends an order.
-.venv/bin/quantx init --check
-.venv/bin/quantx status --venue alpaca
-.venv/bin/quantx cycle --venue alpaca --strategy 4 --dry-run
-
-# 7. Swap the units, then start the timers again.
-rm ~/.config/systemd/user/quant.service ~/.config/systemd/user/quant.timer \
-   ~/.config/systemd/user/quant-ingest.service ~/.config/systemd/user/quant-ingest.timer \
-   ~/.config/systemd/user/quant-web.service
-cp deploy/quantx*.service deploy/quantx*.timer ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now quantx-ingest.timer quantx.timer quantx-web.service
-```
-
-Step 4 uses `reset --hard` because the public repository's history was rewritten
-before publication: the old `main` and the new one share no commits, so a pull
-cannot fast-forward. `state/`, `data/` and `.env` are ignored by git and are not
-touched by it.
-
-The journal needs no migration. Order ids are derived from the cycle, the system
-name, the symbol and the side, none of which changed, so a cycle replayed after
-the move computes the ids it would have computed before it.
 
 ## With Docker instead
 
@@ -226,3 +181,59 @@ already been computed, on a machine where you chose to install it.
   exist on a fresh clone, so naming it made systemd fail the mount namespace
   with `226/NAMESPACE` before the process even started. That error reads like a
   permissions problem and is really a missing `mkdir`.
+
+## A checkout from before the project was called QuantX
+
+This section concerns only a machine set up before the first public release,
+when the project was called `quant`. Nobody who installed QuantX from this
+repository needs it. Such a machine has the
+checkout at `~/quant`, an environment in `.quant`, units named `quant*` and a
+package imported as `quant`. None of that stops working on its own — installed
+units are copies — but the two must not run side by side: both would trade the
+same account from the same journal.
+
+**Do it between cycles, with the timers stopped, and take the backup first.**
+
+```bash
+# 1. Stop the old system and confirm nothing is mid-cycle.
+systemctl --user disable --now quant.timer quant-ingest.timer quant-web.service
+systemctl --user status quant.service          # must not be running
+
+# 2. Back up the one irreplaceable file.
+sqlite3 ~/quant/state/orders.sqlite ".backup '$HOME/orders.before-rename.sqlite'"
+
+# 3. Move the folder. state/, data/ and .env move with it, untouched.
+mv ~/quant ~/quantx && cd ~/quantx
+
+# 4. Point it at the new repository and take the new code.
+git remote set-url origin https://github.com/alp78/quantx.git
+git fetch origin && git checkout main && git reset --hard origin/main
+
+# 5. A fresh environment under the new name. The old one has the old path
+#    written into every script in it, so it is replaced rather than moved.
+rm -rf .quant
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r requirements.lock -e .
+
+# 6. Look before trading. Nothing here sends an order.
+.venv/bin/quantx init --check
+.venv/bin/quantx status --venue alpaca
+.venv/bin/quantx cycle --venue alpaca --strategy 4 --dry-run
+
+# 7. Swap the units, then start the timers again.
+rm ~/.config/systemd/user/quant.service ~/.config/systemd/user/quant.timer \
+   ~/.config/systemd/user/quant-ingest.service ~/.config/systemd/user/quant-ingest.timer \
+   ~/.config/systemd/user/quant-web.service
+cp deploy/quantx*.service deploy/quantx*.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now quantx-ingest.timer quantx.timer quantx-web.service
+```
+
+Step 4 uses `reset --hard` because the public repository's history was rewritten
+before publication: the old `main` and the new one share no commits, so a pull
+cannot fast-forward. `state/`, `data/` and `.env` are ignored by git and are not
+touched by it.
+
+The journal needs no migration. Order ids are derived from the cycle, the system
+name, the symbol and the side, none of which changed, so a cycle replayed after
+the move computes the ids it would have computed before it.

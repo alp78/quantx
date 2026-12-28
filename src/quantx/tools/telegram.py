@@ -1,7 +1,7 @@
 """Connect the Telegram digest, and prove it works.
 
-    .venv/bin/quantx telegram            # find the chat id
-    .venv/bin/quantx telegram --test     # send a real message
+    quantx telegram            # find the chat id
+    quantx telegram --test     # send a real message
 
 Three steps, about two minutes:
 
@@ -94,7 +94,7 @@ def main() -> int:
         print(f"    TELEGRAM_CHAT_ID={chat_id}    {who}")
     print(
         "\n  Put one of those in .env, then verify the whole chain with:"
-        "\n    .venv/bin/quantx telegram --test\n"
+        "\n    quantx telegram --test\n"
     )
     return 0
 

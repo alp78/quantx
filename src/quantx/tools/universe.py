@@ -1,6 +1,6 @@
 """Build the Bensdorp universe and download it.
 
-    .venv/bin/quantx universe
+    quantx universe
 
 Survivorship-bias-free by construction: the universe is active **plus delisted**
 common stock on NYSE, NASDAQ and AMEX. Roughly 72% of it is delisted, and

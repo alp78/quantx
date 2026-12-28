@@ -1,6 +1,6 @@
 """The dashboard, as a FastAPI app.
 
-    .venv/bin/quantx web            # http://127.0.0.1:8000
+    quantx web            # http://127.0.0.1:8000
 
 **Bound to localhost, and that is the whole security model.** There is no
 authentication here and no TLS, because there is nothing to authenticate to:

@@ -1,7 +1,7 @@
 """Close every position, now.
 
-    .venv/bin/quantx flatten --dry-run     # always do this first
-    .venv/bin/quantx flatten --confirm
+    quantx flatten --dry-run     # always do this first
+    quantx flatten --confirm
 
 This is the manual half of the kill switch: the thing you run at 3am when
 something is wrong and you do not yet know what. It deliberately does **not**

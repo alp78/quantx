@@ -12,7 +12,7 @@
 **A small automated trend-following system for US stocks, with a dashboard that shows its reasoning.** Once a day, after the close, QuantX ranks the market, decides what to hold, moves a stop up under every position and sends the orders. Each decision is recorded with what the system saw when it made it, so the dashboard can explain why a position is held and what has to happen for it to be sold.
 
 - **Free and open source**, under the [Apache 2.0 licence](LICENSE)
-- **One Python process and a timer** on Linux or macOS, or one container. No daemon, no message queue, no cloud account
+- **Runs on macOS, Linux and Windows.** One command installs it, and one more hands the nightly run to the system's own scheduler. No daemon, no message queue, no cloud account
 - **Your broker keys and your order journal stay on your machine.** The dashboard cannot place an order and listens on localhost only
 
 ![The QuantX overview page: account equity, the kill switch meter, the positions closest to their stops and the recent cycles](docs/screenshots/overview.png)
@@ -20,39 +20,39 @@
 > [!IMPORTANT]
 > QuantX is software, not advice. It trades real money only when two separate switches are set by hand, and a backtest is a measurement of the past, not a promise. Every screenshot on this page shows the built-in demo, with invented tickers and simulated prices.
 
-## Try it in two minutes
+## Install
 
-The demo builds a synthetic market and nineteen months of simulated trading, then serves the dashboard from it. It needs no broker account and no data subscription, and it writes nothing outside a temporary folder of its own.
+One command. It needs no administrator rights and takes about a minute.
 
-**With [uv](https://docs.astral.sh/uv/)**, nothing to clone and nothing to build. This runs the released wheel, which carries the compiled dashboard inside it:
-
-```bash
-uvx --from https://github.com/alp78/quantx/releases/download/v0.2.0/quantx_trader-0.2.0-py3-none-any.whl quantx demo
-```
-
-**With Docker:**
+**macOS and Linux**, in Terminal:
 
 ```bash
-docker run --rm -p 127.0.0.1:8000:8000 ghcr.io/alp78/quantx
+curl -LsSf https://github.com/alp78/quantx/releases/latest/download/install.sh | sh
 ```
 
-Then open <http://127.0.0.1:8000/app>.
+**Windows**, in PowerShell:
 
-**From a clone**, if you want to read or change the code:
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/alp78/quantx/releases/latest/download/install.ps1 | iex"
+```
+
+The script does three things and prints each one as it goes:
+
+1. **Installs [uv](https://docs.astral.sh/uv/)** if you do not have it. uv downloads Python 3.13 and keeps QuantX in an environment of its own, so nothing you already have installed is touched.
+2. **Installs QuantX**, with the exact dependency versions the test suite ran against.
+3. **Creates the folder `quantx` in your home folder**, with a `.env` file for your keys. It is not needed for the demo, and an existing `.env` is never overwritten.
+
+It uses about 500 MB of disk. Run the same command again to upgrade. [docs/INSTALL.md](docs/INSTALL.md) has the manual steps, the other ways to run QuantX, how to remove it and what to do when something goes wrong.
+
+## Try the demo
 
 ```bash
-git clone https://github.com/alp78/quantx.git
-cd quantx
-uv venv --python 3.13 .venv
-uv pip install --python .venv/bin/python -r requirements.lock -e .
-(cd frontend && npm install && npm run build)   # optional
-.venv/bin/quantx demo
+quantx demo
 ```
 
-Without the `npm` step, <http://127.0.0.1:8000> serves the same data as plain server-rendered pages, so a machine with no Node still has a working dashboard.
+This builds a synthetic market and nineteen months of simulated trading, serves the dashboard from it and opens your browser at <http://127.0.0.1:8000/app>. It needs no account and no key, and it writes only to a temporary folder of its own. The first start takes about twenty seconds. Press Ctrl+C to stop it.
 
-> [!NOTE]
-> The package is published as `quantx-trader`. The name `quantx` on PyPI belongs to an unrelated project, so `pip install quantx` installs something else. The command is `quantx` either way.
+If `quantx` is not found, open a new terminal window: the one you installed from started before the command existed.
 
 ## The dashboard
 
@@ -89,7 +89,7 @@ flowchart LR
     G --> H[Record metrics,<br/>send digest]
 ```
 
-1. **Refresh.** A timer fetches the day's bars. A split or dividend rewrites a symbol's whole history at the vendor, so those symbols are fetched again in full rather than appended to.
+1. **Refresh.** The scheduled job fetches the day's bars. A split or dividend rewrites a symbol's whole history at the vendor, so those symbols are fetched again in full rather than appended to.
 2. **Reconcile.** Before anything else, the cycle asks the venue what is really open. The venue is the truth and the local journal is a cache.
 3. **Manage.** Fills are collected and each stop ratchets up with the price. A stop never moves down.
 4. **Check the kill switch.** Drawdown from the recorded peak is compared with three levels. At the last one the book is closed and the system stays stopped until a person re-arms it.
@@ -116,47 +116,112 @@ The traded system is a long-only trend system on liquid US stocks, after the "lo
 
 Measured on 1995 to 2019 with delisted stocks included, this system returned 12.1% a year with a worst drawdown of 21.2%, against a published 13.3% and 21.1%. A permutation test over the whole pipeline put the result beyond every one of 200 shuffled markets. A second system from the same source was implemented, measured and dropped, because most of its record came from the late 1990s. [docs/LANDSCAPE.md](docs/LANDSCAPE.md) has the numbers, including the ones that did not flatter the system.
 
-## What is worth reading in the code
-
-- **Crash recovery that is tested by killing the process.** Order ids are derived from the decision, not generated when sending, so a replayed cycle computes the same ids and nothing is sent twice. `tests/test_recovery.py` sends a real `SIGKILL` at both dangerous instants and asserts exactly one fill.
-- **A kill switch that cannot be argued with.** Three levels from one setting. A flatten latches, and clearing it resets the peak in the same recorded step, so the system cannot restart into the same breach.
-- **Two switches before real money.** A live order needs `--venue alpaca` and `ALPACA_PAPER=false`. One typo is not enough.
-- **A dashboard that cannot write.** Both databases are opened read-only, there is no `POST` route, and the systemd unit has no writable path and no network beyond localhost.
-- **Data quality before strategy.** A momentum ranker selects for corrupt bars. Bad prints, stub histories and recycled tickers are masked before anything is ranked.
-- **Research that tries to prove itself wrong.** Walk-forward with purging and an embargo sized to the holding period, deflated Sharpe with trials counted off disk, permutation tests, and a tax gate for Swiss residents.
-- **No model in the order path.** The optional weekly review can ask Claude to narrate findings that plain Python already computed. Nothing generated ever decides a trade.
-
-## Running it on your own account
+## Run it on your own account
 
 Start on paper, and stay there until you have watched it for a while.
 
-One system lives in one folder: `.env` for keys, `data/` for bars, `state/` for the order journal. Every command works in the folder it is run from.
+### What you need
 
-1. **Set up the folder.** `quantx init` creates it, writes an annotated `.env` that only you can read, and lists what is still missing. It never overwrites an existing `.env`.
+| What | Why | Cost | Where |
+|---|---|---|---|
+| **An EODHD account** | The daily prices the system decides on. QuantX downloads the history once and the latest session every night, so the plan has to stay active while the system runs | A paid end-of-day plan. The free plan has neither the history, the delisted stocks nor the bulk download QuantX uses | [eodhd.com](https://eodhd.com) |
+| **An Alpaca account** | The broker that holds the positions and takes the orders | Free. A paper account needs no deposit and trades pretend money at real prices | [alpaca.markets](https://alpaca.markets) |
+| **A computer that is on once a day** | The nightly run is due after the US close and can be caught up until noon UTC the next trading day. A laptop that sleeps at night does it when it is next opened | | |
+| **A Telegram account**, optional | A message on your phone when a night needs you | Free | The steps are written in `.env` |
+
+Live trading needs the same Alpaca account, funded, and its separate live keys.
+
+### Where the keys go
+
+Everything for one system lives in one folder, which the installer created at `~/quantx`:
+
+```
+~/quantx/
+├── .env      your keys and settings, readable by you only
+├── data/     the price history
+├── state/    the order journal: the one thing that cannot be downloaded again
+└── logs/     what the scheduled runs printed
+```
+
+Every `quantx` command works on the folder it is run from, so **change to that folder first**:
+
+```bash
+cd ~/quantx
+```
+
+Open `.env` in a text editor and paste each key after its `=` sign, with no quotes and no spaces. The file explains each one.
+
+```bash
+open -e .env        # macOS
+nano .env           # Linux
+notepad .env        # Windows
+```
+
+```ini
+EODHD_API_KEY=your-eodhd-token
+ALPACA_API_KEY=your-alpaca-paper-key
+ALPACA_SECRET_KEY=your-alpaca-paper-secret
+ALPACA_PAPER=true
+```
+
+On Alpaca, generate the keys for the **Paper** account, and copy both straight away: the secret is shown once. Then let QuantX read the folder back. It says what is ready and what is missing, and never prints a key:
+
+```bash
+quantx init --check
+```
+
+### First run
+
+1. **Download the price history**, once. This is the long step: daily prices since 1995 for every US common stock, delisted ones included. It can be interrupted and run again, and it continues where it stopped.
 
    ```bash
-   quantx init ~/trading && cd ~/trading
+   quantx universe
    ```
 
-2. **Add keys.** An [EODHD](https://eodhd.com) key supplies daily bars and an [Alpaca](https://alpaca.markets) paper key supplies a broker. Create broker keys with withdrawals disabled. `quantx init --check` reads the folder back.
-
-3. **Build the bar store**, then keep it current.
-
-   ```bash
-   quantx universe     # once: the symbol list and its history, delisted stocks included
-   quantx bars         # nightly: the latest sessions
-   ```
-
-4. **Run one cycle** without sending anything, then one on paper.
+2. **Decide without sending.** A dry run goes through a whole cycle and shows the orders it would place.
 
    ```bash
    quantx cycle --venue alpaca --strategy 4 --dry-run
-   quantx cycle --venue alpaca --strategy 4
    ```
 
-5. **Schedule it.** [deploy/README.md](deploy/README.md) installs three systemd user units for the bar refresh, the trading cycle and the dashboard. With Docker, [compose.yaml](compose.yaml) runs the same three from the image.
+3. **Run one cycle on paper**, then compare what QuantX believes with what Alpaca says.
 
-[docs/RUNBOOK.md](docs/RUNBOOK.md) is the page to read before any of this goes near money. It is written to be followed at 3 am: stop the bleeding first, then find out why.
+   ```bash
+   quantx cycle --venue alpaca --strategy 4
+   quantx status --venue alpaca
+   ```
+
+4. **Look at it.** The dashboard reads the same folder.
+
+   ```bash
+   quantx web
+   ```
+
+### Every night from now on
+
+```bash
+quantx schedule install --venue alpaca
+```
+
+This registers one job with the system's own scheduler: launchd on macOS, a systemd user timer on Linux, Task Scheduler on Windows. Every fifteen minutes the job checks whether anything is due and exits. On weekdays it refreshes the prices from 23:00 UTC and runs the cycle from 23:45 UTC, well after the US close in both summer and winter.
+
+```bash
+quantx schedule status      # is it registered, when did it last check, what did the last nights do
+quantx schedule remove      # stop it; the folder is untouched
+```
+
+- **A night the computer slept through is caught up** the next time it is on, until noon UTC on the next trading day. That is before the US market opens, so a late run still places its orders for the open. After that the night is skipped.
+- **The cycle is tried once a night.** If it fails it is not retried: the next night starts by asking the broker what is really there.
+- **Without `--venue alpaca`** the schedule uses the built-in simulator and sends nothing to any broker.
+- **On a Mac**, keep the folder out of Documents, Desktop and iCloud Drive, which macOS closes to background jobs. The default `~/quantx` is fine.
+
+On a server, [deploy/README.md](deploy/README.md) has hand-written systemd units that also confine each process to the folders it needs.
+
+### Real money
+
+A live order needs two switches set by hand: `--venue alpaca` on the command line and `ALPACA_PAPER=false` in `.env`, with the live account's keys beside it. One typo is not enough. Read [docs/RUNBOOK.md](docs/RUNBOOK.md) first, in particular "Going live on Alpaca". It is written to be followed at 3 am: stop the bleeding first, then find out why.
+
+### Commands
 
 | Command | What it does |
 |---|---|
@@ -164,18 +229,32 @@ One system lives in one folder: `.env` for keys, `data/` for bars, `state/` for 
 | `quantx init` | Set up a folder, and say what is missing |
 | `quantx web` | The read-only dashboard, on localhost |
 | `quantx cycle` | Run one trading cycle and exit |
-| `quantx bars`, `quantx universe` | Refresh the bar store, or build it |
+| `quantx schedule` | Register, inspect or remove the nightly job |
+| `quantx bars`, `quantx universe` | Refresh the price history, or build it |
 | `quantx status` | What the journal believes against what the venue says |
 | `quantx flatten` | Close every position at the venue |
 | `quantx rearm` | Show or clear a halt left by the kill switch |
 | `quantx postmortem` | The weekly read of what needs attention |
+
+Each one explains itself with `--help`.
+
+## What is worth reading in the code
+
+- **Crash recovery that is tested by killing the process.** Order ids are derived from the decision, not generated when sending, so a replayed cycle computes the same ids and nothing is sent twice. `tests/test_recovery.py` sends a real `SIGKILL` at both dangerous instants and asserts exactly one fill.
+- **A kill switch that cannot be argued with.** Three levels from one setting. A flatten latches, and clearing it resets the peak in the same recorded step, so the system cannot restart into the same breach.
+- **Two switches before real money.** A live order needs `--venue alpaca` and `ALPACA_PAPER=false`. One typo is not enough.
+- **A dashboard that cannot write.** Both databases are opened read-only, there is no `POST` route, and the systemd unit has no writable path and no network beyond localhost.
+- **A schedule that reads UTC, not the wall clock.** The US close is not a local time, and a laptop is asleep at midnight. One job checks every fifteen minutes and decides in code what is due, so the same rules hold on launchd, systemd and Task Scheduler, and each night keeps its own id however late it runs.
+- **Data quality before strategy.** A momentum ranker selects for corrupt bars. Bad prints, stub histories and recycled tickers are masked before anything is ranked.
+- **Research that tries to prove itself wrong.** Walk-forward with purging and an embargo sized to the holding period, deflated Sharpe with trials counted off disk, permutation tests, and a tax gate for Swiss residents.
+- **No model in the order path.** The optional weekly review can ask Claude to narrate findings that plain Python already computed. Nothing generated ever decides a trade.
 
 ## Repository
 
 ```
 src/quantx/
 ├── cli.py        the quantx command
-├── tools/        one module per operator command: status, flatten, re-arm, bars
+├── tools/        one module per operator command: status, flatten, re-arm, schedule
 ├── data/         providers, quality masks, Parquet bar store, daily refresh
 ├── strategies/   indicators and the trend systems, as pure functions
 ├── risk/         position sizing and the kill switch
@@ -186,8 +265,10 @@ src/quantx/
 ├── web/          read-only FastAPI app, JSON API, server-rendered pages
 └── demo.py       the synthetic dataset behind quantx demo
 frontend/         SvelteKit dashboard, built to static files and shipped in the wheel
-deploy/           systemd units and their rationale
-docs/             runbook and research notes
+deploy/           systemd units for a server, and their rationale
+docs/             installation, runbook and research notes
+install.sh        the one-line installer for macOS and Linux
+install.ps1       the same for Windows
 scripts/          research only: the backtests behind docs/LANDSCAPE.md
 tests/            the gates: recovery, parity, accounting, null tests
 ```
@@ -196,7 +277,10 @@ tests/            the gates: recovery, parity, accounting, null tests
 ## Development
 
 ```bash
+git clone https://github.com/alp78/quantx.git && cd quantx
+uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -r requirements.lock -r requirements-dev.lock -e .
+(cd frontend && npm install && npm run build)   # the dashboard; optional
 
 .venv/bin/ruff check src tests
 .venv/bin/ruff format --check src tests
@@ -206,7 +290,9 @@ uv pip install --python .venv/bin/python -r requirements.lock -r requirements-de
 cd frontend && npm run check
 ```
 
-Strategies and risk code are type-checked in strict mode. CI runs all of these on every push, plus a build of the dashboard. Pushing a version tag builds the wheel, runs it in an empty directory the way a stranger would, and publishes the release and the container image.
+Without the `npm` step, <http://127.0.0.1:8000> serves the same data as plain server-rendered pages.
+
+Strategies and risk code are type-checked in strict mode. CI runs all of these on every push, runs the tests again on macOS and Windows, and then installs the freshly built wheel with the install scripts on a clean machine of each kind. Pushing a version tag publishes the release and the container image, and repeats the installation with the public one-line command.
 
 ## Licence
 

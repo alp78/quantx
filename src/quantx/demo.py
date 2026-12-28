@@ -1,6 +1,6 @@
 """A synthetic market and a simulated account, for looking at the dashboard.
 
-    .venv/bin/quantx web --demo
+    quantx web --demo
 
 A fresh clone has no broker account, no data subscription and no history, so
 every page of the dashboard would open empty. This builds something to look at:

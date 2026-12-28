@@ -6,6 +6,12 @@ is tired and does not remember how any of this works.
 **The order of these sections is the order to do them in.** Do not skip to
 diagnosis. Stop the bleeding, then find out why.
 
+Every command is run from your QuantX folder, `~/quantx` unless you chose
+another. Where the nightly run is involved there are two forms, because there
+are two ways to schedule it: **scheduled** means `quantx schedule install`, the
+way the README sets it up, and **units** means the systemd units from `deploy/`.
+In a checkout, `quantx` is `.venv/bin/quantx`.
+
 ---
 
 ## 0. The one thing to remember
@@ -24,8 +30,8 @@ money.
 
 ```bash
 cd ~/quantx
-.venv/bin/quantx flatten --dry-run    # look first
-.venv/bin/quantx flatten --confirm    # then close everything
+quantx flatten --dry-run    # look first
+quantx flatten --confirm    # then close everything
 ```
 
 `quantx flatten` asks the **venue** what is open and closes it. It does not consult
@@ -39,19 +45,27 @@ own web interface.
 ### Stop it trading again
 
 ```bash
+# scheduled
+quantx schedule remove                  # stops future cycles
+quantx schedule status                  # confirm: "not registered"
+
+# units
 systemctl --user stop quantx.timer      # stops future cycles
 systemctl --user status quantx.timer    # confirm it is dead
 ```
 
-Stopping the *timer* is what matters. Stopping only the service lets the timer
-start it again at the next tick.
+With the units, stopping the *timer* is what matters. Stopping only the service
+lets the timer start it again at the next tick.
+
+Start it again with `quantx schedule install --venue alpaca`, or
+`systemctl --user start quantx.timer`.
 
 ---
 
 ## 2. Find out what happened
 
 ```bash
-.venv/bin/quantx status --venue alpaca
+quantx status --venue alpaca
 ```
 
 **Pass the venue the journal was actually written against.** `quantx status`
@@ -135,8 +149,12 @@ Read it in this order:
 Logs:
 
 ```bash
-journalctl --user -u quantx.service -n 200 --no-pager
+tail -n 200 logs/schedule.log                            # scheduled
+journalctl --user -u quantx.service -n 200 --no-pager    # units
 ```
+
+`quantx schedule status` lists the last nights with the exit code of each
+refresh and each cycle.
 
 Every decision is logged, **including the ones that did not fire**. If you are
 asking "why didn't it buy?", search for `decision skipped`.
@@ -145,13 +163,28 @@ asking "why didn't it buy?", search for `decision skipped`.
 
 ## 3. The process died mid-cycle
 
-**This is designed for and needs no intervention.** Run a cycle again — normally
-by just letting the timer fire, or by hand:
+**This is designed for and needs no intervention.** The next night's cycle
+reconciles before it does anything else. To run one sooner, by hand:
 
 ```bash
-.venv/bin/quantx status    # confirm state first
+quantx status --venue alpaca                        # confirm state first
+
+# scheduled, or no schedule at all
+quantx schedule status                              # which night died, e.g. 2026-12-28
+quantx cycle --venue alpaca --strategy 4 --cycle-id 20261228
+
+# units
 systemctl --user start quantx.service
 ```
+
+**Give the cycle the id of the night that died**: its date, without dashes.
+Replaying an id is the recovery path and sends nothing twice. Without
+`--cycle-id` the cycle takes today's date in UTC, and after midnight UTC that
+is the id the coming evening's run will use — the evening run would then treat
+its own orders for the same symbols as already sent.
+
+The schedule itself never retries a cycle: a second attempt on the same night
+is a decision for a person who has looked at the state, which is this section.
 
 Reconciliation runs before anything else and resolves every unfinished order by
 asking the venue:
@@ -186,7 +219,7 @@ Once you know what caused it and have decided the position is not this
 process's to manage, record it as the baseline:
 
 ```bash
-.venv/bin/quantx status --accept-drift
+quantx status --accept-drift
 ```
 
 That stores the *residual* — the venue's position minus what the journal
@@ -234,8 +267,8 @@ A flatten **latches**. Every later cycle reports `HALTED`, trades nothing, and
 exits non-zero until you clear it:
 
 ```bash
-.venv/bin/quantx rearm                        # what happened
-.venv/bin/quantx rearm --clear "what you concluded"
+quantx rearm                        # what happened
+quantx rearm --clear "what you concluded"
 ```
 
 The latch exists because without it the switch is a one-way door. Flattening
@@ -257,7 +290,7 @@ Bars are re-downloadable; the journal is not. Safe to do:
 
 ```bash
 mv data/parquet/eodhd data/parquet/eodhd.suspect
-.venv/bin/quantx universe
+quantx universe
 ```
 
 Never do this to `state/`.
@@ -265,16 +298,17 @@ Never do this to `state/`.
 ### The bars are stale / "refusing to trade on stale data"
 
 ```bash
-.venv/bin/quantx bars --dry-run   # which sessions are missing
-.venv/bin/quantx bars             # fetch them
-systemctl --user status quantx-ingest.service         # why the timer's run failed
+quantx bars --dry-run   # which sessions are missing
+quantx bars             # fetch them
+quantx schedule status                                # scheduled: why last night's refresh failed
+systemctl --user status quantx-ingest.service         # units: the same
 ```
 
-`quantx-ingest.timer` refreshes the store at 23:00 UTC on weekdays, 45 minutes
-before the cycle. Three API calls a session, plus one per symbol that had a
-split or dividend.
+The store is refreshed at 23:00 UTC on weekdays, 45 minutes before the cycle,
+by the scheduled job or by `quantx-ingest.timer`. Three API calls a session,
+plus one per symbol that had a split or dividend.
 
-**Both timers are in UTC and the US close is not.** New York closes at 20:00
+**Both times are in UTC and the US close is not.** New York closes at 20:00
 UTC on EDT and 21:00 UTC on EST, so a fixed UTC time sits a different distance
 after the close through the year — 23:00 leaves three hours in summer and two
 in winter. The earlier 21:40 left only forty minutes in winter, likely too
@@ -307,7 +341,7 @@ The venue is chosen per run and paper is the default. **Two independent
 switches must agree before a real order can leave this machine:**
 
 ```bash
-.venv/bin/quantx cycle --venue alpaca --strategy 4   # paper
+quantx cycle --venue alpaca --strategy 4   # paper
 ```
 
 That is still paper. Live also requires `ALPACA_PAPER=false` in `.env`. One
@@ -337,10 +371,11 @@ a day of a system that holds for months costs almost nothing; trading on stale
 prices or resubmitting into an unknown state costs a lot.
 
 ```bash
-systemctl --user stop quantx.timer
+quantx schedule remove                  # scheduled
+systemctl --user stop quantx.timer      # units
 ```
 
-Restart the timer when the venue is confirmed healthy. Reconciliation on the
+Put the schedule back when the venue is confirmed healthy. Reconciliation on the
 next cycle handles whatever accumulated.
 
 ---
@@ -380,9 +415,9 @@ older than itself it degrades to "unknown" rather than failing.
 ## 6b. The weekly read
 
 ```bash
-.venv/bin/quantx postmortem            # last 7 days
-.venv/bin/quantx postmortem --days 30
-.venv/bin/quantx postmortem --narrate  # + prose, if a key is set
+quantx postmortem            # last 7 days
+quantx postmortem --days 30
+quantx postmortem --narrate  # + prose, if a key is set
 ```
 
 Read-only, safe while a cycle is in flight, and **exits non-zero when something
@@ -422,8 +457,8 @@ The plan requires this runbook to be **rehearsed**, not merely written.
 Rehearse against a scratch directory, never live state:
 
 ```bash
-.venv/bin/quantx status  --state-dir /tmp/rehearse
-.venv/bin/quantx flatten --state-dir /tmp/rehearse --dry-run
+quantx status  --state-dir /tmp/rehearse
+quantx flatten --state-dir /tmp/rehearse --dry-run
 ```
 
 | Date | Rehearsed | Result |

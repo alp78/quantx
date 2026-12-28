@@ -1,7 +1,7 @@
 """Start trading again after the kill switch flattened the book.
 
-    .venv/bin/quantx rearm                       # show the halt
-    .venv/bin/quantx rearm --clear "reason"      # release it
+    quantx rearm                       # show the halt
+    quantx rearm --clear "reason"      # release it
 
 A flatten is a latch, not a mood. Once it fires, every later cycle reports
 HALTED and trades nothing until this script clears it — because the alternative

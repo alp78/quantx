@@ -1,8 +1,8 @@
 """What happened this week, and what looks wrong.
 
-    .venv/bin/quantx postmortem
-    .venv/bin/quantx postmortem --days 30
-    .venv/bin/quantx postmortem --narrate
+    quantx postmortem
+    quantx postmortem --days 30
+    quantx postmortem --narrate
 
 The metrics database fills up whether or not anyone reads it, and the failures
 it is built to expose are all gradual — a shortfall drifting past the cost the
