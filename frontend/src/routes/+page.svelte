@@ -1,30 +1,51 @@
-<!-- Overview — the five things that decide whether today needs you. -->
-<script>
-	import { base } from '$app/paths';
-	import { onMount } from 'svelte';
-	import { api } from '$lib/api.js';
-	import { money, ratio, pct, ticker, tone, arrow } from '$lib/format.js';
-	import Card from '$lib/components/ui/Card.svelte';
-	import Stat from '$lib/components/ui/Stat.svelte';
-	import Badge from '$lib/components/ui/Badge.svelte';
-	import EmptyState from '$lib/components/ui/EmptyState.svelte';
-	import Skeleton from '$lib/components/ui/Skeleton.svelte';
-	import EquityChart from '$lib/components/charts/EquityChart.svelte';
+<!--
+  Overview — whether today needs you.
 
-	let summary = $state(/** @type {import('$lib/types.js').Summary|null} */ (null));
-	/** @type {import('$lib/types.js').EquityPoint[]} */
+  Read top to bottom it answers, in order: what the account is worth, how far
+  that is from the level where the system stops itself, what is closest to
+  being sold, and whether the nightly cycle has been running. Everything else
+  lives on its own page.
+-->
+<script>
+	import { resolve } from '$app/paths';
+	import { onMount } from 'svelte';
+	import { api } from '#lib/api.js';
+	import { usd, usdSigned, ratio, tone, day, ago } from '#lib/format.js';
+	import Card from '#lib/components/ui/Card.svelte';
+	import Stat from '#lib/components/ui/Stat.svelte';
+	import Badge from '#lib/components/ui/Badge.svelte';
+	import Meter from '#lib/components/ui/Meter.svelte';
+	import Tabs from '#lib/components/ui/Tabs.svelte';
+	import StopRoom from '#lib/components/ui/StopRoom.svelte';
+	import EmptyState from '#lib/components/ui/EmptyState.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
+	import EquityChart from '#lib/components/charts/EquityChart.svelte';
+	import ArrowRight from 'lucide-svelte/icons/arrow-right';
+
+	let summary = $state(/** @type {import('#lib/types.js').Summary|null} */ (null));
+	/** @type {import('#lib/types.js').EquityPoint[]} */
 	let equity = $state([]);
-	/** @type {import('$lib/types.js').PositionRow[]} */
-	let positions = $state([]);
+	let book = $state(/** @type {import('#lib/types.js').Book|null} */ (null));
+	/** @type {import('#lib/types.js').CycleRow[]} */
+	let cycles = $state([]);
 	let loading = $state(true);
 	let error = $state('');
+	let range = $state('0');
+
+	// Trading days, not calendar days: one point per cycle, one cycle a session.
+	const ranges = [
+		{ value: '21', label: '1M' },
+		{ value: '63', label: '3M' },
+		{ value: '0', label: 'All' }
+	];
 
 	onMount(async () => {
 		try {
-			[summary, equity, positions] = await Promise.all([
+			[summary, equity, book, cycles] = await Promise.all([
 				api.summary(),
 				api.equity(),
-				api.positions()
+				api.book().catch(() => null),
+				api.cycles().catch(() => [])
 			]);
 		} catch (/** @type {any} */ e) {
 			error = e?.message ?? 'could not load';
@@ -33,112 +54,200 @@
 		}
 	});
 
-	let curve = $derived(
-		equity.map((p) => ({ time: p.at.slice(0, 10), value: p.equity }))
+	let curve = $derived(equity.map((p) => ({ time: p.at.slice(0, 10), value: p.equity })));
+	let sinceStart = $derived(
+		summary?.equity && equity.length > 1 && equity[0].equity
+			? (summary.equity / equity[0].equity - 1) * 100
+			: null
 	);
-	// Tightest stop first: that is the order the question gets asked in.
-	let byRisk = $derived([...positions].sort((a, b) => a.stop_distance - b.stop_distance));
+	let limits = $derived(summary?.limits ?? null);
+	let severity = $derived(
+		/** @type {'accent'|'warning'|'negative'} */ (
+			!summary || !limits
+				? 'accent'
+				: summary.drawdown >= limits.halt
+					? 'negative'
+					: summary.drawdown >= limits.reduce
+						? 'warning'
+						: 'accent'
+		)
+	);
+	/** @type {Record<string, {label: string, variant: string}>} */
+	const states = {
+		NORMAL: { label: 'Trading normally', variant: 'positive' },
+		REDUCE: { label: 'Sizing down', variant: 'warning' },
+		HALT: { label: 'No new entries', variant: 'negative' },
+		FLATTEN: { label: 'Flattening the book', variant: 'negative' }
+	};
+	// Not called `state`: a variable of that name turns every `$state` rune in
+	// the file into a store subscription.
+	let mode = $derived(
+		summary ? (states[summary.state] ?? { label: summary.state, variant: 'neutral' }) : null
+	);
+	let unrealised = $derived(
+		book ? book.positions.reduce((sum, p) => sum + (p.unrealised ?? 0), 0) : null
+	);
+	let rooms = $derived(
+		(book?.positions ?? []).map((p) => ({ symbol: p.symbol, room: p.stop_room }))
+	);
+	let recent = $derived(cycles.slice(0, 6));
 </script>
 
-<h1 class="mb-[var(--space-lg)] text-[15px] font-semibold text-primary">Overview</h1>
-
 {#if error}
-	<Card><p class="text-[12px] text-negative">{error}</p></Card>
+	<Card><p class="m-0 text-[length:var(--text-sm)] text-negative">{error}</p></Card>
 {:else if loading}
-	<div class="grid gap-[var(--space-lg)] sm:grid-cols-2 lg:grid-cols-4">
-		{#each Array(4) as _, i (i)}<Card><Skeleton height="3rem" /></Card>{/each}
+	<div class="grid gap-5 lg:grid-cols-3">
+		<Card class="lg:col-span-2"><Skeleton height="388px" /></Card>
+		<Card><Skeleton height="388px" /></Card>
 	</div>
 {:else if summary}
-	<div class="grid gap-[var(--space-lg)] sm:grid-cols-2 lg:grid-cols-4">
-		<Card><Stat label="Equity" value={money(summary.equity)} size="lg" /></Card>
+	<div class="grid gap-5 lg:grid-cols-3">
+		<!-- The one number this page leads with. -->
+		<Card class="lg:col-span-2" padding={false}>
+			<div class="px-[var(--space-xl)] pt-[var(--space-xl)]">
+				<div class="flex items-center justify-between gap-4">
+					<span class="label">Account equity</span>
+					<Tabs tabs={ranges} value={range} label="Chart range"
+						onchange={(/** @type {string} */ v) => (range = v)} />
+				</div>
+				<Stat
+					class="mt-1"
+					value={usd(summary.equity)}
+					size="hero"
+					change={sinceStart}
+					changeLabel="since the first cycle"
+				/>
+			</div>
+			<div class="px-2 pb-2 pt-3">
+				<EquityChart points={curve} days={Number(range)} peak={summary.peak_equity} height={284} />
+			</div>
+		</Card>
+
+		<Card title="Kill switch" subtitle="Drawdown from the peak, against the levels where the system stops itself">
+			{#snippet actions()}
+				{#if mode}<Badge variant={mode.variant} dot>{mode.label}</Badge>{/if}
+			{/snippet}
+			<div class="flex flex-col gap-6">
+				<Stat
+					value={ratio(summary.drawdown)}
+					size="lg"
+					hint="below the peak of {usd(summary.peak_equity)}"
+					tone={severity === 'negative' ? 'text-negative' : severity === 'warning' ? 'text-warning' : 'text-primary'}
+				/>
+				{#if limits}
+					<Meter
+						value={summary.drawdown}
+						max={limits.flatten}
+						tone={severity}
+						label="Drawdown against the flatten level"
+						ticks={[
+							{ at: limits.reduce, label: `reduce ${ratio(limits.reduce, 0)}` },
+							{ at: limits.halt, label: `halt ${ratio(limits.halt, 0)}` },
+							{ at: limits.flatten, label: `flatten ${ratio(limits.flatten, 0)}` }
+						]}
+					/>
+					<p class="m-0 text-[length:var(--text-sm)] leading-relaxed text-muted">
+						Position sizes are cut at {ratio(limits.reduce, 0)}, new entries stop at
+						{ratio(limits.halt, 0)}, and the whole book is closed at {ratio(limits.flatten, 0)}.
+						A flatten latches until a person re-arms it.
+					</p>
+				{/if}
+			</div>
+		</Card>
+	</div>
+
+	<div class="mt-5 grid gap-5 sm:grid-cols-2 min-[74rem]:grid-cols-4">
 		<Card>
 			<Stat
-				label="Drawdown from peak"
-				value={ratio(summary.drawdown)}
-				hint="peak {money(summary.peak_equity)}"
-				tone={summary.drawdown > 0.05 ? 'text-negative' : 'text-primary'}
+				label="Open positions"
+				value={summary.positions}
+				size="lg"
+				hint={book && book.equity
+					? `${ratio(book.invested / book.equity, 0)} invested · ${usd(book.cash)} in cash`
+					: ''}
 			/>
 		</Card>
 		<Card>
-			<Stat label="Kill switch" value={summary.state}
-				tone={summary.state === 'NORMAL' ? 'text-positive' : 'text-negative'} />
+			<Stat
+				label="Unrealised P/L"
+				value={usdSigned(unrealised)}
+				size="lg"
+				tone={tone(unrealised)}
+				hint="open positions at the last cycle's marks"
+			/>
+		</Card>
+		<Card>
+			<Stat
+				label="Realised P/L"
+				value={usdSigned(summary.trades.total_pnl)}
+				size="lg"
+				tone={tone(summary.trades.total_pnl)}
+				hint={summary.trades.n
+					? `${summary.trades.n} closed · ${ratio(summary.trades.win_rate, 0)} won${summary.trades.enough_to_infer ? '' : ' · too few to infer from'}`
+					: 'nothing has closed yet'}
+			/>
 		</Card>
 		<Card>
 			<Stat
 				label="Execution cost"
-				value={summary.execution.settled ? `${summary.execution.mean_bps.toFixed(0)} bps` : '—'}
+				value={summary.execution.settled ? `${summary.execution.mean_bps.toFixed(1)} bps` : '—'}
+				size="lg"
 				hint={summary.execution.settled
-					? `${summary.execution.settled} settled, ${summary.execution.open} resting`
+					? `mean over ${summary.execution.settled} fills, against the decision price`
 					: 'no order has settled yet'}
 			/>
 		</Card>
 	</div>
 
-	<div class="mt-[var(--space-lg)] grid gap-[var(--space-lg)] lg:grid-cols-3">
-		<Card class="lg:col-span-2" title="Equity" subtitle="one point per cycle" padding={false}>
-			<div class="px-[var(--space-md)] pb-[var(--space-md)]">
-				<EquityChart points={curve} />
-			</div>
+	<div class="mt-5 grid gap-5 lg:grid-cols-3">
+		<Card class="lg:col-span-2" title="Closest to their stops"
+			subtitle="Distance from the last mark down to the stop — the positions most likely to be sold next">
+			{#snippet actions()}
+				<a href={resolve('/book')} class="link flex items-center gap-1 text-[length:var(--text-sm)]">
+					Whole book <ArrowRight size={14} />
+				</a>
+			{/snippet}
+			{#if rooms.length}
+				<StopRoom rows={rooms} limit={8} />
+			{:else}
+				<EmptyState title="Nothing held"
+					detail="The system is in cash. Entries need a symbol above its 200-day average and a free slot." />
+			{/if}
 		</Card>
 
-		<Card title="Closed trades" subtitle="realised, not marked">
-			{#if summary.trades.n === 0}
-				<EmptyState
-					title="Nothing has closed yet"
-					detail="A trend system holding for months takes a while to produce its first
-						closed trade. That is the system working, not a fault."
-				/>
+		<Card title="Recent cycles" subtitle="One run per session, after the close" padding={false}>
+			{#snippet actions()}
+				<a href={resolve('/system')} class="link flex items-center gap-1 text-[length:var(--text-sm)]">
+					All <ArrowRight size={14} />
+				</a>
+			{/snippet}
+			{#if recent.length}
+				<ul class="m-0 list-none p-0">
+					{#each recent as c (c.cycle_id)}
+						<li class="flex items-center gap-3 border-b border-border-subtle px-[var(--space-xl)] py-2.5 last:border-0">
+							<div class="min-w-0 flex-1">
+								<div class="text-[length:var(--text-sm)] font-medium text-primary">{day(c.at)}</div>
+								<div class="text-[length:var(--text-xs)] text-muted tnum">
+									{c.entries} in · {c.exits} out · {(c.duration_ms / 1000).toFixed(1)}s
+								</div>
+							</div>
+							{#if c.halted}
+								<Badge variant="negative" dot>halted</Badge>
+							{:else if c.outcome === 'ok'}
+								<Badge variant="positive" dot>ok</Badge>
+							{:else}
+								<Badge variant="warning" dot>{c.outcome}</Badge>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+				<p class="m-0 border-t border-border-subtle px-[var(--space-xl)] py-3 text-[length:var(--text-xs)] text-muted">
+					Last ran {ago(recent[0].at)}.
+				</p>
 			{:else}
-				<div class="flex flex-col gap-[var(--space-lg)]">
-					<Stat label="Trades" value={summary.trades.n} />
-					<Stat label="Win rate" value={ratio(summary.trades.win_rate)}
-						hint={summary.trades.enough_to_infer
-							? 'enough trades to mean something'
-							: 'too few trades to infer from'} />
-					<Stat label="Realised P/L" value={money(summary.trades.total_pnl)}
-						tone={tone(summary.trades.total_pnl)} />
-				</div>
+				<EmptyState title="No cycle has run yet"
+					detail="This fills from the first run. Nothing backfills." />
 			{/if}
 		</Card>
 	</div>
-
-	<Card class="mt-[var(--space-lg)]" title="Book" subtitle="tightest stop first" padding={false}>
-		{#if !byRisk.length}
-			<EmptyState title="Nothing held" />
-		{:else}
-			<div class="overflow-x-auto">
-				<table class="w-full text-[12px]">
-					<thead>
-						<tr class="border-b border-border-subtle text-[10px] uppercase tracking-[0.06em] text-muted">
-							<th class="px-4 py-2 text-left font-medium">Symbol</th>
-							<th class="px-4 py-2 text-right font-medium">Entry</th>
-							<th class="px-4 py-2 text-right font-medium">Stop</th>
-							<th class="px-4 py-2 text-right font-medium">Room</th>
-							<th class="px-4 py-2 text-right font-medium">Held</th>
-							<th class="px-4 py-2 text-right font-medium"></th>
-						</tr>
-					</thead>
-					<tbody>
-						{#each byRisk as p (p.symbol)}
-							<tr class="border-b border-border-subtle last:border-0 hover:bg-surface-2">
-								<td class="px-4 py-2">
-									<a class="font-medium text-primary hover:text-accent"
-										href="{base}/inspect?symbol={p.symbol}">{ticker(p.symbol)}</a>
-								</td>
-								<td class="px-4 py-2 text-right tnum text-secondary">{money(p.entry_price)}</td>
-								<td class="px-4 py-2 text-right tnum text-secondary">{money(p.stop)}</td>
-								<td class="px-4 py-2 text-right tnum {p.stop_distance < 0.03 ? 'text-negative' : 'text-secondary'}">
-									{ratio(p.stop_distance)}
-								</td>
-								<td class="px-4 py-2 text-right tnum text-muted">{p.days_held}d</td>
-								<td class="px-4 py-2 text-right">
-									{#if p.stop_distance < 0.03}<Badge variant="negative">near stop</Badge>{/if}
-								</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-		{/if}
-	</Card>
 {/if}

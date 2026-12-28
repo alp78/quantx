@@ -15,24 +15,24 @@
 </script>
 
 <section
-	class="rounded-[var(--radius-lg)] bg-surface-1 border border-border-default overflow-hidden
+	class="rounded-[var(--radius-lg)] border border-border-default bg-surface-1 overflow-hidden
 		{fill ? 'h-full flex flex-col' : ''} {className}"
 >
 	{#if title || actions}
 		<header
-			class="flex items-center gap-3 px-[var(--space-xl)] pt-[var(--space-lg)]
+			class="flex flex-wrap items-start gap-x-4 gap-y-2 px-[var(--space-xl)] pt-[var(--space-xl)]
 				{padding ? '' : 'pb-[var(--space-lg)]'}"
 		>
-			<div class="min-w-0">
+			<div class="min-w-0 flex-1">
 				{#if title}
-					<h2 class="text-[13px] font-semibold text-primary truncate">{title}</h2>
+					<h2 class="text-[length:var(--text-md)] font-semibold leading-snug text-primary">{title}</h2>
 				{/if}
 				{#if subtitle}
-					<p class="text-[11px] text-muted mt-0.5">{subtitle}</p>
+					<p class="mt-0.5 text-[length:var(--text-sm)] leading-snug text-muted">{subtitle}</p>
 				{/if}
 			</div>
 			{#if actions}
-				<div class="ml-auto shrink-0">{@render actions()}</div>
+				<div class="shrink-0">{@render actions()}</div>
 			{/if}
 		</header>
 	{/if}

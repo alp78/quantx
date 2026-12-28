@@ -1,6 +1,6 @@
 # Dashboard
 
-SvelteKit 5 + Tailwind v4 + lightweight-charts. Static SPA, served by the same
+SvelteKit 3 (Svelte 5) + Tailwind v4 + lightweight-charts. Static SPA, served by the same
 FastAPI process that serves the API — **one process, not two**. The box's actual
 job is running the trading cycle; a second runtime that has to be alive for the
 dashboard to work is a second thing that can be down.
@@ -9,14 +9,15 @@ dashboard to work is a second thing that can be down.
 npm install
 npm run dev      # http://localhost:5173/app, proxies /api to :8000
 npm run build    # -> build/, picked up automatically at /app
-npm run check    # svelte-check; currently 0 errors, 0 warnings
+npm run check    # svelte-check; 0 errors, 0 warnings, and CI keeps it there
 ```
 
-For dev you need both halves running:
+For dev you need both halves running. `--demo` gives the API something to say
+on a machine with no account and no data:
 
 ```bash
-.quant/bin/python -m quant.web    # API on :8000
-npm run dev                       # SPA on :5173
+.venv/bin/quantx demo           # API on :8000, synthetic data
+npm run dev                             # SPA on :5173
 ```
 
 In production only the first is needed — `create_app()` mounts `build/` at
@@ -28,6 +29,8 @@ They are the fallback. `mount_spa()` returns `False` on a clone that has never
 run `npm install`, and the Jinja2 dashboard at `/` keeps working. Deleting it
 would mean a fresh checkout has no dashboard until Node is installed, on a
 project whose entire deployment story is "one Python process and a timer".
+They also carry the research pages (saved runs, comparisons), which the SPA
+links to rather than rebuilds.
 
 ## Layout
 
@@ -36,23 +39,40 @@ src/
 ├── lib/
 │   ├── api.js                  # the only module that talks to the backend
 │   ├── format.js               # one definition per number shape
+│   ├── sort.svelte.js          # column sorting: blanks last, numbers as numbers
 │   ├── theme.js                # theme persistence + CSS token reads
 │   ├── types.js                # JSDoc typedefs for every API response
 │   ├── styles/
-│   │   ├── tokens.css          # spacing, radius, motion, chart palette
-│   │   ├── global.css          # Tailwind bridge + base
+│   │   ├── tokens.css          # spacing, radius, type scale, chart palette
+│   │   ├── global.css          # Tailwind bridge, base, the one table style
 │   │   └── themes/{dark,light}.css
 │   └── components/
-│       ├── ui/                 # Card, Stat, Badge, Tabs, EmptyState, Skeleton
-│       └── charts/             # PriceChart, EquityChart, Sparkline
+│       ├── brand/              # Logo
+│       ├── ui/                 # Card, Stat, Badge, Meter, StopRoom,
+│       │                       # SegmentedBar, Tabs, Th, EmptyState, Skeleton
+│       └── charts/             # PriceChart, EquityChart, Histogram, Sparkline
 └── routes/
-    ├── +layout.svelte          # sidebar, health poll, theme toggle
-    ├── +page.svelte            # Overview
-    ├── book/                   # stop distances, tightest first
+    ├── +layout.svelte          # sidebar, tab bar on a phone, health poll, theme
+    ├── +page.svelte            # Overview — does today need you
+    ├── book/                   # what is held, and how close each stop is
     ├── inspect/                # THE page — see below
-    ├── trades/                 # closed round trips, MFE/MAE
-    └── system/                 # every cycle that has run
+    ├── trades/                 # closed round trips and how they ended
+    ├── execution/              # planned price against realised fill
+    └── system/                 # every cycle, and why candidates fell away
 ```
+
+## One question per page
+
+Each page is built around a single question, and the top bar says which. The
+order of things on a page follows from that: the figure that answers the
+question first, the distribution behind it next, the full table last. A table
+is always there — a chart is a faster way to read the record, never the only
+way.
+
+Overview leads with **one** hero number, the account's equity, and puts the
+kill switch beside it as a meter: drawdown from the peak against the three
+levels where the system reduces, halts and flattens. That pair is the answer to
+"does today need you" before anything is scrolled.
 
 ## The inspect page
 
@@ -67,22 +87,36 @@ anywhere; what is only computable here is the rest of it:
 Plus a panel that shows each entry gate against its threshold, so "the system
 holds this" becomes checkable rather than trusted.
 
-`/trades` does the same thing for the other end: every closed round trip carries
-**how it ended** — `stop`, `delisted`, or `unrecorded` for an exit this system
-did not decide. The distribution above the table is the diagnostic, not any
-single row. It is drawn with the categorical slots rather than green/red on
-purpose: an exit reason is a category, not a good or bad outcome, and colouring
-it by sentiment would assert something false about `delisted`.
-
-The indicators are computed by `quant/web/instrument.py` using the **same
+The indicators are computed by `quantx/web/instrument.py` using the **same
 functions the strategy calls**. A dashboard that reimplements RSI will
 eventually disagree with the system it is explaining, and the disagreement
 would be invisible.
 
+## Type
+
+Geist and Geist Mono, bundled through fontsource rather than fetched: the page
+is served from localhost on a box whose sandbox denies the network, and a
+dashboard that waits on a font CDN renders late or not at all.
+
+Nothing that carries information is set below 12px, and the muted text colour
+clears 4.5:1 on the card in both themes. Identifiers — tickers, cycle ids — are
+mono, so two of them in a column can be compared character by character. Large
+standalone figures use proportional numerals; only columns are tabular.
+
 ## Colour
 
-The chart palette in `tokens.css` is validated, not chosen. Slots 1–3 clear
-adjacent CVD ΔE 9.4 and normal-vision ΔE 26.5 against the dark surface.
+Three jobs, three sets of colours, and they do not borrow from each other.
+
+**Brand.** One accent, an iris violet, used for chrome only: navigation, focus,
+the equity line, the tail of the mark. It is never a data series and never a
+status, so it cannot be mistaken for either.
+
+**Data.** The chart palette in `tokens.css` is validated, not chosen. Slots 1–3
+pass the palette checker on both card surfaces: worst adjacent pair ΔE 9.4
+under colour-vision deficiency and 26.5 in normal vision on dark, 9.4 and 27.3
+on light, all clearing 3:1 contrast. A colour belongs to the *thing*, not to
+its rank — `stop` is blue on the trades page whether it is the commonest exit
+or the rarest.
 
 Green/red is used for **P&L text and candles only**, where a sign or the bar's
 own geometry carries the direction too. It is deliberately *not* used to
@@ -90,7 +124,7 @@ distinguish two halves of a distribution: measured on this surface the pair
 separates by ΔE 5.2 under deuteranopia, well under the 8 required. Diverging
 fills use blue↔red (ΔE 19.2).
 
-Status colours never travel alone — every `Badge` renders its own text, so
+**Status.** Never travels alone — every `Badge` renders its own text, so
 meaning survives greyscale and `forced-colors`.
 
 ## Security
@@ -101,7 +135,17 @@ decision, not a one-line import. The SPA route resolves paths under `build/`
 only, and proves it — the process can read the order journal and `.env`, so
 traversal is tested rather than assumed (`tests/test_observability.py`).
 
-`npm audit` reports 3 low-severity advisories in `cookie` via SvelteKit. They
-are in server-side cookie parsing, which a static SPA with `ssr = false` never
-executes. Not force-fixed, because `--force` would move SvelteKit to a major
-that has not been tested here.
+`npm audit` reports nothing. The advisories it used to carry were all against
+SvelteKit 2 and are gone with the move to SvelteKit 3.
+
+## SvelteKit 3
+
+Three things changed with the upgrade, and all three are visible in the code:
+
+- **Configuration lives in `vite.config.js`**, passed to the `sveltekit(...)`
+  plugin. There is no `svelte.config.js`.
+- **`#lib/...`, not `$lib/...`.** The alias is now a standard Node subpath
+  import, declared under `imports` in `package.json`.
+- **Links are built with `resolve()`** from `$app/paths`, and the active page is
+  read from the route id. Nothing in the app knows it is mounted under `/app`
+  except the one line of configuration that says so.

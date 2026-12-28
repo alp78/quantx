@@ -70,6 +70,13 @@ export const api = {
 	 *  diagnostic — an exit book that is all `delisted` is a data problem. */
 	exitReasons: () => get('/api/exit-reasons'),
 	cycles: () => get('/api/cycles'),
+	/** The book at the last cycle's marks: value, unrealised P/L and room to
+	 *  the stop per position, plus invested against cash. */
+	book: () => get('/api/book'),
+	/** Planned price against realised fill, per order, with the aggregate. */
+	execution: () => get('/api/execution'),
+	/** Per cycle: how many candidates were ranked, and why the rest fell away. */
+	funnel: () => get('/api/funnel'),
 	/** Symbols this account has traded, with a last close each. */
 	instruments: () => get('/api/instruments'),
 	/**

@@ -9,9 +9,9 @@
 	let { title = 'Nothing here yet', detail = '', class: className = '' } = $props();
 </script>
 
-<div class="flex flex-col items-center justify-center gap-1 py-10 text-center {className}">
-	<p class="text-[13px] text-secondary">{title}</p>
+<div class="flex flex-col items-center justify-center gap-1.5 px-6 py-12 text-center {className}">
+	<p class="text-[length:var(--text-base)] font-medium text-secondary">{title}</p>
 	{#if detail}
-		<p class="text-[11px] text-muted max-w-md">{detail}</p>
+		<p class="max-w-md text-[length:var(--text-sm)] leading-relaxed text-muted">{detail}</p>
 	{/if}
 </div>

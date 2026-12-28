@@ -20,8 +20,8 @@
 -->
 <script>
 	import { onDestroy, onMount } from 'svelte';
-	import { token } from '$lib/theme.js';
-	import { money, ticker } from '$lib/format.js';
+	import { token } from '#lib/theme.js';
+	import { money, ticker } from '#lib/format.js';
 
 	let {
 		/** @type {{bars: any[], indicators: Record<string, any[]>, markers: any[], position: any, stats: any, symbol: string}|null} */
@@ -56,11 +56,12 @@
 			down: token('--candle-down', '#EF5350'),
 			trend: token('--series-2', '#D95926'),
 			band: token('--series-3', '#199E70'),
-			stop: token('--color-negative', '#EF4444'),
+			stop: token('--color-negative', '#F0596A'),
 			entry: token('--color-positive', '#10B981'),
-			grid: token('--grid-line', '#1A2030'),
-			text: token('--text-muted', '#5E6B80'),
-			surface: token('--surface-1', '#12161F')
+			grid: token('--grid-line', '#1B1E26'),
+			text: token('--text-muted', '#7F8898'),
+			surface: token('--surface-1', '#12141A'),
+			cross: token('--surface-3', '#232733')
 		};
 	}
 
@@ -81,12 +82,19 @@
 				background: { color: 'transparent' },
 				textColor: c.text,
 				fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-sans'),
+				fontSize: 12,
 				attributionLogo: false
 			},
-			grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
+			// Horizontal rules only: price is read against them, and a vertical grid
+			// on a daily chart is ink that answers no question.
+			grid: { vertLines: { visible: false }, horzLines: { color: c.grid } },
 			rightPriceScale: { borderColor: c.grid, scaleMargins: { top: 0.08, bottom: showVolume ? 0.26 : 0.08 } },
 			timeScale: { borderColor: c.grid, rightOffset: 4 },
-			crosshair: { mode: CrosshairMode.Normal },
+			crosshair: {
+				mode: CrosshairMode.Normal,
+				vertLine: { labelBackgroundColor: c.cross },
+				horzLine: { labelBackgroundColor: c.cross }
+			},
 			handleScroll: true,
 			handleScale: true
 		});
@@ -97,7 +105,10 @@
 			borderUpColor: c.up,
 			borderDownColor: c.down,
 			wickUpColor: c.up,
-			wickDownColor: c.down
+			wickDownColor: c.down,
+			// The last close is already in the header. A full-width line for it
+			// would compete with the two lines that are the point: stop and entry.
+			priceLineVisible: false
 		});
 		series.candles.setData(data.bars);
 
@@ -105,7 +116,9 @@
 			series.volume = chart.addSeries(HistogramSeries, {
 				priceFormat: { type: 'volume' },
 				priceScaleId: 'vol',
-				color: c.grid
+				color: c.grid,
+				priceLineVisible: false,
+				lastValueVisible: false
 			});
 			// Pinned to the bottom quarter: volume is context, not the subject,
 			// and giving it its own scale keeps it from squashing the price.
@@ -213,6 +226,17 @@
 
 	onDestroy(destroy);
 
+	// The chart reads its colours once, at build time, so a theme flip has to
+	// rebuild it — otherwise a light page keeps a dark chart's ink.
+	$effect(() => {
+		if (typeof MutationObserver === 'undefined') return;
+		const watch = new MutationObserver(() => {
+			build().catch(() => {});
+		});
+		watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+		return () => watch.disconnect();
+	});
+
 	// Rebuild when the symbol or the toggles change. Cheap enough at this data
 	// size, and far less error-prone than diffing series in place.
 	$effect(() => {
@@ -229,20 +253,20 @@
 
 <div class="relative w-full">
 	{#if failed}
-		<div class="flex items-center justify-center text-[12px] text-negative" style="height:{height}px">
+		<div class="flex items-center justify-center text-[length:var(--text-sm)] text-negative" style="height:{height}px">
 			{failed}
 		</div>
 	{:else if !data?.bars?.length}
-		<div class="flex items-center justify-center text-[12px] text-muted" style="height:{height}px">
+		<div class="flex items-center justify-center text-[length:var(--text-sm)] text-muted" style="height:{height}px">
 			No stored bars for this symbol.
 		</div>
 	{:else}
 		<div
 			bind:this={legend}
 			class="pointer-events-none absolute left-3 top-2 z-10 flex flex-wrap items-baseline gap-x-3
-				gap-y-0.5 text-[11px] tnum"
+				gap-y-0.5 text-[length:var(--text-xs)] tnum"
 		>
-			<span class="font-semibold text-primary">{ticker(data.symbol)}</span>
+			<span class="mono font-semibold text-primary">{ticker(data.symbol)}</span>
 			{#if last}
 				<span class="text-muted">O <span class="text-secondary">{money(last.open)}</span></span>
 				<span class="text-muted">H <span class="text-secondary">{money(last.high)}</span></span>
@@ -252,7 +276,7 @@
 			{#if showTrend}
 				<span class="flex items-center gap-1 text-muted">
 					<i class="inline-block h-0.5 w-3 rounded" style="background: var(--series-2)"></i>
-					SMA200
+					SMA 200
 				</span>
 			{/if}
 			{#if showStopBand}

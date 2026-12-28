@@ -6,7 +6,7 @@
  * The choice is stored on <html data-theme>, which is where the CSS looks.
  */
 
-const KEY = 'quant.theme';
+const KEY = 'quantx.theme';
 
 /** @returns {'dark'|'light'} */
 export function current() {

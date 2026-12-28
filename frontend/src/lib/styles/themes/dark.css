@@ -10,41 +10,49 @@
   color-scheme: dark;
 
   /* ── Surfaces ── */
-  --surface-0: #0A0D12;       /* page, chart canvas */
-  --surface-1: #12161F;       /* cards, sidebar */
-  --surface-2: #1A1F2B;       /* elevated, hover */
-  --surface-3: #232938;       /* inputs, active */
-  --surface-overlay: #1E2330; /* tooltips */
+  --surface-0: #0B0C10;       /* page */
+  --surface-1: #12141A;       /* cards, sidebar, chart canvas */
+  --surface-2: #191C24;       /* elevated, hover */
+  --surface-3: #232733;       /* inputs, active */
+  --surface-overlay: #1C1F28; /* tooltips */
 
-  /* ── Text ── */
-  --text-primary:   #E8ECF1;
-  --text-secondary: #94A3B8;
-  --text-muted:     #5E6B80;
-  --text-disabled:  #3D4556;
+  /* ── Text ──
+     Muted is the floor for anything meant to be read: 5.1:1 on the card.
+     Disabled is for decoration and placeholders only. */
+  --text-primary:   #ECEEF2;
+  --text-secondary: #A9B0BD;
+  --text-muted:     #7F8898;
+  --text-disabled:  #4A5160;
 
   /* ── Borders ── */
-  --border-subtle:  #1A2030;
-  --border-default: #243040;
-  --border-strong:  #334155;
+  --border-subtle:  #1B1E26;
+  --border-default: #262A35;
+  --border-strong:  #384050;
 
   /* ── Financial semantics ──
      Always paired with a sign or an arrow. Hue never carries direction
      on its own — see tokens.css on why green/red fails the CVD gate. */
   --color-positive:    #10B981;
-  --color-positive-bg: rgba(16, 185, 129, 0.10);
-  --color-negative:    #EF4444;
-  --color-negative-bg: rgba(239, 68, 68, 0.10);
-  --color-warning:     #F59E0B;
-  --color-warning-bg:  rgba(245, 158, 11, 0.10);
-  --color-neutral:     #64748B;
-  --color-info:        #3B82F6;
-  --color-info-bg:     rgba(59, 130, 246, 0.10);
+  --color-positive-bg: rgba(16, 185, 129, 0.12);
+  --color-negative:    #F0596A;
+  --color-negative-bg: rgba(240, 89, 106, 0.12);
+  --color-warning:     #F5A524;
+  --color-warning-bg:  rgba(245, 165, 36, 0.12);
+  --color-neutral:     #7F8898;
+  --color-info:        #5B9BF0;
+  --color-info-bg:     rgba(91, 155, 240, 0.12);
 
-  /* ── Accent ── */
-  --accent-primary:   #3B82F6;
-  --accent-secondary: #60A5FA;
+  /* ── Accent — the brand's iris ──
+     Chrome only: navigation, focus, the equity line, the mark's tail. It
+     is never a data series and never a status, so it cannot be mistaken
+     for either. */
+  --accent-primary:   #8F7BFF;
+  --accent-secondary: #A99AFF;
+  --accent-bg:        rgba(143, 123, 255, 0.13);
+  --accent-track:     rgba(143, 123, 255, 0.20);
+  --on-accent:        #0B0C10;
 
   /* ── Chart chrome ── */
-  --grid-line: #1A2030;
-  --axis-line: #243040;
+  --grid-line: #1B1E26;
+  --axis-line: #262A35;
 }

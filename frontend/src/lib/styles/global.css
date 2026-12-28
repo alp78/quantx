@@ -45,13 +45,69 @@ html, body {
   background: var(--surface-0);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--text-base);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 /* Columns of figures line up; standalone values do not need to. */
 .tnum { font-variant-numeric: tabular-nums; }
+
+/* Identifiers — tickers, cycle ids — are set in mono so that two of them in a
+   column can be compared character by character. */
+.mono { font-family: var(--font-mono); font-feature-settings: "zero" 0; letter-spacing: -0.01em; }
+
+/* A small label above a value, or a table heading. Sentence case: capitals at
+   12px with tracking read as shouting and cost a third more width. */
+.label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+  letter-spacing: 0.005em;
+}
+
+/* ── Tables ───────────────────────────────────────────────────────────
+   One definition, so every table on every page has the same rhythm and a
+   number column is right-aligned and tabular by saying `num`, not by
+   repeating six utilities per cell. */
+.tbl { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.tbl th {
+  padding: 10px 16px;
+  text-align: left;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border-default);
+  background: var(--surface-1);
+}
+.tbl td {
+  padding: 11px 16px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.tbl tbody tr:last-child td { border-bottom: 0; }
+.tbl tbody tr { transition: background var(--transition-fast); }
+.tbl tbody tr:hover { background: var(--surface-2); }
+.tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
+.tbl .strong { color: var(--text-primary); font-weight: 500; }
+.tbl .dim { color: var(--text-muted); }
+.tbl th.sortable { cursor: pointer; user-select: none; }
+.tbl th.sortable:hover { color: var(--text-secondary); }
+.tbl th[aria-sort="ascending"]::after { content: " ↑"; color: var(--accent-primary); }
+.tbl th[aria-sort="descending"]::after { content: " ↓"; color: var(--accent-primary); }
+/* The first column stays put while a wide table scrolls sideways, so a row of
+   figures on a phone still says which symbol it belongs to. */
+.tbl .pin { position: sticky; left: 0; background: inherit; z-index: 1; }
+.tbl th.pin { background: var(--surface-1); }
+.tbl tbody tr { background: var(--surface-1); }
+.tbl tbody tr:hover { background: var(--surface-2); }
+
+.link { color: var(--text-primary); font-weight: 500; text-decoration: none; }
+.link:hover { color: var(--accent-primary); }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -65,8 +121,10 @@ html, body {
 :focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
-  border-radius: 3px;
+  border-radius: 4px;
 }
+
+::selection { background: var(--accent-bg); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

@@ -4,7 +4,7 @@
  * JSDoc rather than TypeScript so there is no compile step beyond what Vite
  * already does, but `checkJs` is on — these are enforced by `npm run check`,
  * not decoration. They exist because the API is the seam between two languages:
- * a renamed field in `quant/web/app.py` is otherwise a blank panel at runtime
+ * a renamed field in `quantx/web/app.py` is otherwise a blank panel at runtime
  * with nothing pointing at the cause.
  *
  * @typedef {object} Summary
@@ -17,6 +17,10 @@
  * @property {number} positions
  * @property {number} unresolved_orders
  * @property {string|null} last_cycle
+ * @property {string|null} [venue]
+ * @property {string|null} [system]
+ * @property {boolean} [demo]
+ * @property {{reduce:number, halt:number, flatten:number}} [limits]
  * @property {{settled:number, open:number, mean_bps:number, worst_bps:number, total_cash:number|null}} execution
  * @property {{n:number, win_rate:number, mean_return:number, total_pnl:number|null, mean_days:number, enough_to_infer:boolean}} trades
  *
@@ -28,6 +32,54 @@
  * @property {string} high_water
  * @property {number} stop_distance
  * @property {number} days_held
+ *
+ * @typedef {object} BookRow
+ * @property {string} symbol
+ * @property {number} units
+ * @property {number} entry_price
+ * @property {number|null} price
+ * @property {number} stop
+ * @property {number} high_water
+ * @property {number|null} stop_room
+ * @property {number|null} unrealised
+ * @property {number|null} value
+ *
+ * @typedef {object} Book
+ * @property {BookRow[]} positions
+ * @property {number} invested
+ * @property {number|null} cash
+ * @property {number|null} equity
+ *
+ * @typedef {object} ShortfallRow
+ * @property {string} client_order_id
+ * @property {string} cycle_id
+ * @property {string} symbol
+ * @property {string} side
+ * @property {number} quantity
+ * @property {number} planned_price
+ * @property {number|null} fill_price
+ * @property {number|null} shortfall_bps
+ * @property {number|null} shortfall_cash
+ * @property {string} planned_at
+ * @property {string|null} filled_at
+ *
+ * @typedef {object} Execution
+ * @property {{settled:number, open:number, mean_bps:number, worst_bps:number, total_cash:number|null}} summary
+ * @property {ShortfallRow[]} rows
+ *
+ * @typedef {object} FunnelRow
+ * @property {string} cycle_id
+ * @property {string} at
+ * @property {number} ranked
+ * @property {number} slots_free
+ * @property {number} taken
+ * @property {number} already_held
+ * @property {number} already_exiting
+ * @property {number} no_quote
+ * @property {number} no_usable_stop
+ * @property {number} untradeable
+ * @property {number} below_one_lot
+ * @property {boolean} no_cash
  *
  * @typedef {object} TradeRow
  * @property {string} symbol
