@@ -18,6 +18,11 @@ Two moments matter, and they fail in opposite directions:
   leaving the account short of its target — a silent failure to trade.
 
 Only asking the venue distinguishes them, which is what reconciliation does.
+
+Windows has no ``SIGKILL``, and the same thing under another name: any signal
+number handed to ``os.kill`` there ends the process through ``TerminateProcess``,
+which is exactly as abrupt — no unwinding, no flush — and reports the number as
+the exit code instead of its negative.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ from quantx.execution.state import OrderState
 from quantx.types import OrderSide, Symbol
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+KILLED = 9 if sys.platform == "win32" else -9
 CYCLE = "20260731"
 SYMBOL = "AAA"
 TARGET = 10
@@ -55,6 +61,7 @@ from quantx.types import Symbol
 
 state = Path(sys.argv[1])
 mode = sys.argv[2]
+KILL = getattr(signal, "SIGKILL", 9)
 
 broker = PaperBroker(
     cash=Decimal("100000"),
@@ -81,11 +88,11 @@ class Crashing:
     def submit(self, order):
         if self._when == "before":
             # The venue never hears about it. The journal already says INTENT.
-            os.kill(os.getpid(), signal.SIGKILL)
+            os.kill(os.getpid(), KILL)
         order_id = self._inner.submit(order)
         if self._when == "after":
             # The venue has it and has persisted it. The caller never finds out.
-            os.kill(os.getpid(), signal.SIGKILL)
+            os.kill(os.getpid(), KILL)
         return order_id
 
 
@@ -131,8 +138,8 @@ def test_a_killed_cycle_recovers_without_duplicating_the_order(tmp_path: Path, m
     script = driver(tmp_path)
 
     killed = run(script, tmp_path, moment)
-    assert killed.returncode == -9, (
-        f"expected SIGKILL, got {killed.returncode}. stderr:\n{killed.stderr[-2000:]}"
+    assert killed.returncode == KILLED, (
+        f"expected a hard kill, got {killed.returncode}. stderr:\n{killed.stderr[-2000:]}"
     )
 
     # What the venue actually holds, independent of anything the dead process
@@ -157,7 +164,7 @@ def test_the_journal_holds_the_intent_even_when_the_venue_never_saw_it(tmp_path:
     """The intent must be on disk *before* the wire, or recovery is guesswork."""
     script = driver(tmp_path)
     killed = run(script, tmp_path, "before")
-    assert killed.returncode == -9
+    assert killed.returncode == KILLED
 
     records = OrderJournal(tmp_path / "orders.sqlite").unresolved()
     assert len(records) == 1, "the intent was not journalled before submission"
@@ -169,7 +176,7 @@ def test_the_journal_holds_the_intent_even_when_the_venue_never_saw_it(tmp_path:
 def test_recovery_adopts_the_venues_order_rather_than_resending(tmp_path: Path):
     """After a crash past the venue, the journal must learn from the venue."""
     script = driver(tmp_path)
-    assert run(script, tmp_path, "after").returncode == -9
+    assert run(script, tmp_path, "after").returncode == KILLED
 
     journal = OrderJournal(tmp_path / "orders.sqlite")
     assert journal.unresolved()[0].state is OrderState.INTENT

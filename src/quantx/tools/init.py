@@ -28,11 +28,27 @@ from pathlib import Path
 
 __all__ = ["main", "template"]
 
-#: What each stage needs, in the order a new system reaches them.
+#: What each stage needs, in the order a new system reaches them: the keys,
+#: the command that uses them, and where a person gets them.
 _STAGES = (
-    ("Daily bars", ("EODHD_API_KEY",), "quantx universe, then quantx bars"),
-    ("Paper trading", ("ALPACA_API_KEY", "ALPACA_SECRET_KEY"), "quantx cycle --venue alpaca"),
-    ("Digest", ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"), "quantx telegram --test"),
+    (
+        "Daily bars",
+        ("EODHD_API_KEY",),
+        "quantx universe, then quantx bars",
+        "https://eodhd.com, a paid end-of-day plan; the token is on the account page",
+    ),
+    (
+        "Paper trading",
+        ("ALPACA_API_KEY", "ALPACA_SECRET_KEY"),
+        "quantx cycle --venue alpaca",
+        "https://app.alpaca.markets, free; generate keys for the Paper account",
+    ),
+    (
+        "Digest",
+        ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"),
+        "quantx telegram --test",
+        "optional; the steps are written in .env itself",
+    ),
 )
 
 
@@ -69,16 +85,26 @@ def _report(root: Path) -> bool:
     """Print what is ready. True when paper trading has everything it needs."""
     values = _values(root / ".env")
     ready = True
-    for stage, keys, then in _STAGES:
+    for stage, keys, then, where in _STAGES:
         missing = [k for k in keys if k not in values]
         if missing:
             print(f"  [ ] {stage:<14} missing {', '.join(missing)}")
+            print(f"      {'':<14} {where}")
             ready = ready and stage == "Digest"  # the digest is optional
         else:
             print(f"  [x] {stage:<14} ready — {then}")
     live = values.get("ALPACA_PAPER", "true").lower() == "false"
     print(f"  {'[!]' if live else '[x]'} Orders         {'LIVE — real money' if live else 'paper'}")
     return ready
+
+
+def _editor(env: Path) -> str:
+    """The command that opens ``.env`` in the editor every system already has."""
+    if sys.platform == "win32":
+        return f'notepad "{env}"'
+    if sys.platform == "darwin":
+        return f'open -e "{env}"'
+    return f'nano "{env}"'
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -104,9 +130,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 1
             env.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-            env.chmod(0o600)  # keys go in here; no reason for anyone else to read it
+            # Keys go in here; no reason for anyone else to read it. On Windows
+            # this call changes nothing, and nothing needs changing: a folder
+            # under the user's profile is already closed to other accounts.
+            env.chmod(0o600)
             print(f"created  {env}  (readable by you only)")
-        print(f"ready    {root.resolve()}/  with data/ and state/\n")
+        print(f"ready    {root.resolve()}  with data/ and state/\n")
     elif not (root / ".env").is_file():
         print(f"quantx init: no .env in {root.resolve()} — run `quantx init` there first")
         return 1
@@ -114,10 +143,15 @@ def main(argv: list[str] | None = None) -> int:
     ready = _report(root)
     print()
     if ready:
-        print("Next: quantx cycle --venue alpaca --dry-run   (decides, sends nothing)")
+        print("Next, from this folder:")
+        print("  quantx universe                            once: download the price history")
+        print("  quantx cycle --venue alpaca --strategy 4 --dry-run    decide, send nothing")
+        print("  quantx schedule install --venue alpaca     then run it every night")
     else:
-        print("Next: put the missing keys in .env, then run `quantx init --check`.")
-        print("      No key is needed for `quantx demo`.")
+        print("Next: paste the missing keys into .env, then check again:")
+        print(f"  {_editor((root / '.env').resolve())}")
+        print("  quantx init --check")
+        print("No key is needed for `quantx demo`.")
     return 0
 
 

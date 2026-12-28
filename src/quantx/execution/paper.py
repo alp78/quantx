@@ -111,7 +111,7 @@ class PaperBroker:
             dir=self._state_path.parent, prefix=self._state_path.name, suffix=".tmp"
         )
         try:
-            with os.fdopen(handle, "w") as fh:
+            with os.fdopen(handle, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh)
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -122,7 +122,7 @@ class PaperBroker:
 
     def _load(self) -> None:
         assert self._state_path is not None
-        payload = json.loads(self._state_path.read_text())
+        payload = json.loads(self._state_path.read_text(encoding="utf-8"))
         self._cash = Decimal(payload["cash"])
         self._seq = int(payload["seq"])
         self._prices = {Symbol(s): Decimal(p) for s, p in payload["prices"].items()}

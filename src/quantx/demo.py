@@ -766,7 +766,9 @@ def build_demo(root: Path, *, seed: int = 52, today: date | None = None) -> Demo
     for own in (_STATE, _DATA):
         shutil.rmtree(root / own, ignore_errors=True)
     root.mkdir(parents=True, exist_ok=True)
-    (root / _MARKER).write_text("Synthetic demo data. Rebuilt on every `quantx.web --demo`.\n")
+    (root / _MARKER).write_text(
+        "Synthetic demo data. Rebuilt on every `quantx demo`.\n", encoding="utf-8"
+    )
     paths = DemoPaths(
         root=root,
         journal=root / _STATE / "orders.sqlite",

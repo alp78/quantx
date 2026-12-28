@@ -1,9 +1,11 @@
 name: Release
 
-# A tag is a release. Pushing `v0.2.0` builds the dashboard and the wheel, proves
+# A tag is a release. Pushing `v0.3.0` builds the dashboard and the wheel, proves
 # the wheel runs on a machine that has never seen the repository, and only then
-# publishes: a GitHub Release carrying the artefacts, and a container image
-# built from the same commit.
+# publishes: a GitHub Release carrying the wheel, the two install scripts and
+# the dependency versions they pin to, and a container image built from the
+# same commit. The last job then runs the published one-line install on Linux,
+# macOS and Windows, exactly as the README gives it.
 #
 # PyPI is off until someone turns it on. Publishing there needs the project to
 # exist and to trust this workflow, and a job that fails on every release until
@@ -76,6 +78,21 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      # What the one-line install fetches besides the wheel. The lockfile goes
+      # out under the name the scripts ask for: the versions the test suite ran
+      # against, so an install next year resolves to what was tested this year.
+      - name: Collect the installer
+        run: |
+          mkdir installer
+          cp install.sh install.ps1 installer/
+          cp requirements.lock installer/constraints.txt
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: installer
+          path: installer/
+          if-no-files-found: error
+
   github-release:
     name: GitHub Release
     needs: build
@@ -88,14 +105,63 @@ jobs:
           name: dist
           path: dist
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: installer
+          path: installer
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$GITHUB_REF_NAME" dist/* installer/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "QuantX ${GITHUB_REF_NAME#v}" \
             --generate-notes --verify-tag
+
+  # The command in the README, on a machine that has nothing: no checkout, no
+  # uv, no Python of ours. If this is red the release is already out — which is
+  # the point of running it straight away, and not finding out from a stranger.
+  published-install:
+    name: Published install on ${{ matrix.os }}
+    needs: github-release
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install (macOS and Linux)
+        if: runner.os != 'Windows'
+        run: |
+          curl -LsSf "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          powershell -ExecutionPolicy ByPass -c "irm https://github.com/%GITHUB_REPOSITORY%/releases/latest/download/install.ps1 | iex"
+          echo %USERPROFILE%\.local\bin>> %GITHUB_PATH%
+
+      - name: It is this release, and the demo runs
+        run: |
+          test "$(quantx --version)" = "${GITHUB_REF_NAME#v}"
+          test -f "$HOME/quantx/.env"
+          cd "$RUNNER_TEMP"
+          quantx demo --port 8000 --no-open > demo.log 2>&1 &
+          server=$!
+          for attempt in $(seq 1 60); do
+            curl -fs -o /dev/null http://127.0.0.1:8000/health && break
+            sleep 2
+          done
+          curl -fs -o /dev/null http://127.0.0.1:8000/health || { cat demo.log; exit 1; }
+          curl -fs http://127.0.0.1:8000/app | grep -q "<title>QuantX</title>"
+          curl -fs http://127.0.0.1:8000/api/summary | grep -q '"demo":true'
+          kill "$server" || true
 
   image:
     name: Container image

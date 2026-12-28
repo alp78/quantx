@@ -66,7 +66,8 @@ def save_universe(path: Path, symbols: Sequence[Symbol], meta: dict[str, object]
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps({"meta": meta, "symbols": sorted(str(s) for s in symbols)}, indent=2)
+        json.dumps({"meta": meta, "symbols": sorted(str(s) for s in symbols)}, indent=2),
+        encoding="utf-8",
     )
 
 
@@ -81,7 +82,7 @@ def load_universe(path: Path, *, common_stock: bool = True) -> list[Symbol]:
     Pass ``common_stock=False`` to see what was stored, which is what
     ``tests`` and any audit of the filter itself should do.
     """
-    payload = json.loads(path.read_text())
+    payload = json.loads(path.read_text(encoding="utf-8"))
     symbols = [Symbol(s) for s in payload["symbols"]]
     if not common_stock:
         return symbols

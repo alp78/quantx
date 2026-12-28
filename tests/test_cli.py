@@ -12,6 +12,7 @@ run of this file found one that did not, and started it.
 
 from __future__ import annotations
 
+import socket
 import stat
 import sys
 from importlib import import_module
@@ -22,6 +23,7 @@ from fastapi import FastAPI
 
 from quantx import __version__, cli
 from quantx.tools import init
+from quantx.web import __main__ as web_main
 from quantx.web import app as web_app
 
 
@@ -87,7 +89,8 @@ def test_init_creates_a_folder_to_run_from(tmp_path: Path, capsys: pytest.Captur
     assert (home / "state").is_dir()
     env = home / ".env"
     assert "ALPACA_API_KEY=" in env.read_text()
-    assert stat.S_IMODE(env.stat().st_mode) == 0o600, "keys live here; only the owner reads it"
+    if sys.platform != "win32":  # a Windows profile folder is private by its own means
+        assert stat.S_IMODE(env.stat().st_mode) == 0o600, "keys live here; only the owner reads it"
     out = capsys.readouterr().out
     assert "missing EODHD_API_KEY" in out
     assert "paper" in out
@@ -113,7 +116,8 @@ def test_init_reports_what_is_ready(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert "[x] Daily bars" in out
     assert "[x] Paper trading" in out
     assert "[ ] Digest" in out, "a blank value is not a key"
-    assert "quantx cycle --venue alpaca --dry-run" in out
+    assert "quantx cycle --venue alpaca --strategy 4 --dry-run" in out
+    assert "quantx schedule install --venue alpaca" in out
     assert "abc" not in out, "a status report must not echo a key"
     assert "secret" not in out
 
@@ -132,7 +136,41 @@ def test_check_writes_nothing(tmp_path: Path):
 def test_the_env_template_is_findable():
     found = init.template()
     assert found is not None
-    assert "KILL_SWITCH_MAX_DRAWDOWN_PCT" in found.read_text()
+    assert "KILL_SWITCH_MAX_DRAWDOWN_PCT" in found.read_text(encoding="utf-8")
+
+
+def test_the_env_template_opens_cleanly_in_any_editor():
+    """Plain ASCII: Notepad on an old Windows guesses the encoding, and guesses wrong."""
+    found = init.template()
+    assert found is not None
+    assert found.read_bytes().isascii()
+
+
+def test_the_env_template_names_only_settings_that_are_read():
+    """A key in the template that nothing reads is a key someone fills in for nothing."""
+    from quantx.config import Settings  # noqa: PLC0415
+
+    found = init.template()
+    assert found is not None
+    offered = {
+        line.lstrip("# ").partition("=")[0]
+        for line in found.read_text(encoding="utf-8").splitlines()
+        if "=" in line and line.lstrip("# ").partition("=")[0].isupper()
+    }
+    read = {name.upper() for name in Settings.model_fields}
+    assert offered <= read, f"not read by anything: {sorted(offered - read)}"
+    assert {"EODHD_API_KEY", "ALPACA_API_KEY", "ALPACA_SECRET_KEY", "ALPACA_PAPER"} <= offered
+
+
+def test_init_says_where_each_missing_key_comes_from(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    assert init.main([str(tmp_path / "new")]) == 0
+
+    out = capsys.readouterr().out
+    assert "https://eodhd.com" in out
+    assert "https://app.alpaca.markets" in out
+    assert str((tmp_path / "new" / ".env").resolve()) in out, "and which file they go in"
 
 
 # -- the dashboard an installed copy serves -------------------------------------
@@ -153,3 +191,20 @@ def test_without_a_packaged_dashboard_the_checkout_is_used(
 ):
     monkeypatch.setattr(web_app, "SPA_PACKAGED", tmp_path / "absent")
     assert web_app._spa_root() == web_app.SPA_BUILD  # pyright: ignore[reportPrivateUsage]
+
+
+# -- starting the dashboard ------------------------------------------------------
+
+
+def test_a_busy_port_is_explained_before_the_server_starts(monkeypatch: pytest.MonkeyPatch):
+    """The second ``quantx demo`` of the evening: a sentence, not a stack trace."""
+    monkeypatch.setattr(web_main.uvicorn, "run", lambda *_a, **_k: pytest.fail("started anyway"))
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen(1)
+        assert web_main.main(["--port", str(taken.getsockname()[1])]) == 1
+
+
+def test_no_browser_is_opened_for_someone_who_is_not_there(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("SSH_CONNECTION", "203.0.113.7 50000 203.0.113.8 22")
+    assert web_main._at_a_desk() is False  # pyright: ignore[reportPrivateUsage]

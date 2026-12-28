@@ -174,7 +174,7 @@ def load_targets(path: Path | None) -> dict[Symbol, Decimal]:
     """
     if path is None:
         return {}
-    payload = json.loads(path.read_text())
+    payload = json.loads(path.read_text(encoding="utf-8"))
     return {Symbol(k): Decimal(str(v)) for k, v in payload.items()}
 
 
