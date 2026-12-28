@@ -1,0 +1,16 @@
+QuantX
+Copyright 2026 PERINGER
+
+Designed and developed by PERINGER, https://peringer.ch
+
+QuantX reads market data from EODHD and from exchanges through ccxt, and
+places orders through Alpaca, under the terms of each of those services. The
+licence of this software grants no right to them, and none of their data is
+distributed with it.
+
+The trading rules in src/quantx/strategies/bensdorp.py follow the long trend
+systems published by Laurens Bensdorp. The implementation is original and the
+published text is not reproduced.
+
+QuantX is software, not advice. Nothing in this repository is a
+recommendation to buy or sell any security.

@@ -1,6 +1,6 @@
 # Quant project — declared dependencies.
 # Resolve with:  uv pip compile requirements.in -o requirements.lock
-# Install with:  uv pip install --python .quant/bin/python -r requirements.lock
+# Install with:  uv pip install --python .venv/bin/python -r requirements.lock
 #
 # See _scratch/project/04-language.md for why these and not others.
 # ⚠️ Do NOT add `pandas-ta` — it pins numba <0.66 and silently downgrades
@@ -43,7 +43,7 @@ httpx
 loguru
 
 # --- dashboard -------------------------------------------------------------
-# Read-only: see src/quant/web/queries.py for why it can never write. Bound to
+# Read-only: see src/quantx/web/queries.py for why it can never write. Bound to
 # 127.0.0.1 by the systemd unit, so there is no auth layer and no TLS here.
 fastapi
 uvicorn            # ASGI server
