@@ -1,0 +1,153 @@
+name: Release
+
+# A tag is a release. Pushing `v0.2.0` builds the dashboard and the wheel, proves
+# the wheel runs on a machine that has never seen the repository, and only then
+# publishes: a GitHub Release carrying the artefacts, and a container image
+# built from the same commit.
+#
+# PyPI is off until someone turns it on. Publishing there needs the project to
+# exist and to trust this workflow, and a job that fails on every release until
+# that is set up would teach everyone to ignore a red mark on a release.
+# To enable it: add this repository as a trusted publisher for `quantx-trader` on
+# PyPI (the name `quantx` there belongs to an unrelated project)
+# with environment `pypi` and workflow `release.yml`, then set the repository variable
+# PYPI_PUBLISH to `true`.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and prove the wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # First, because the wheel carries the compiled dashboard inside it.
+      - name: Build the dashboard
+        working-directory: frontend
+        run: npm ci && npm run build
+
+      - uses: astral-sh/setup-uv@v7
+
+      - name: The tag must be the version
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/quantx/__init__.py)
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "::error::tag is $GITHUB_REF_NAME but the package says $version"
+            exit 1
+          }
+
+      - name: Build
+        run: uv build
+
+      # Not the editable install the test suite uses: the built wheel, in an
+      # empty directory, with nothing of the checkout on the path. This is the
+      # only step that would notice a dashboard missing from the package.
+      - name: Run it the way a stranger would
+        run: |
+          mkdir /tmp/empty && cd /tmp/empty
+          uv venv --python 3.13 /tmp/env
+          uv pip install --python /tmp/env/bin/python "$GITHUB_WORKSPACE"/dist/*.whl
+          test "$(/tmp/env/bin/quantx --version)" = "${GITHUB_REF_NAME#v}"
+          /tmp/env/bin/quantx demo --port 8000 &
+          for attempt in $(seq 1 30); do
+            curl -fs -o /dev/null http://127.0.0.1:8000/health && break
+            sleep 2
+          done
+          curl -fs -o /dev/null http://127.0.0.1:8000/health
+          curl -fs http://127.0.0.1:8000/app | grep -q "<title>QuantX</title>"
+          curl -fs http://127.0.0.1:8000/api/summary | grep -q '"demo":true'
+          test -z "$(ls -A /tmp/empty)"   # and it left nothing where it was run
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  github-release:
+    name: GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "QuantX ${GITHUB_REF_NAME#v}" \
+            --generate-notes --verify-tag
+
+  image:
+    name: Container image
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      # arm64 as well as amd64: a small always-on box is the natural home for a
+      # system that runs for a few seconds a day, and many of those are ARM.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  pypi:
+    name: PyPI
+    needs: build
+    if: vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,0 +1,45 @@
+# QuantX with Docker instead of systemd.
+#
+#   docker compose up -d web          the dashboard, on http://127.0.0.1:8000/app
+#   docker compose run --rm bars      refresh the bar store
+#   docker compose run --rm cycle     run one trading cycle
+#
+# Run it from the folder that holds your .env, data/ and state/ — `quantx init`
+# creates one. That folder is mounted into every service, so the container and
+# a native install see the same system.
+#
+# There is deliberately no scheduler in here. The cycle is a one-shot: it
+# starts, runs once and exits, and something outside it decides when. On a
+# server that is cron or a systemd timer calling the two `run` lines above —
+# bars first, the cycle forty-five minutes later. See deploy/README.md for why
+# those two are not chained.
+
+x-quantx: &quantx
+  image: ghcr.io/alp78/quantx:latest
+  volumes:
+    - ./:/quantx
+  # The image runs as uid 10001. Your folder is yours, so match your own id:
+  #   UID=$(id -u) GID=$(id -g) docker compose ...
+  user: "${UID:-10001}:${GID:-10001}"
+
+services:
+  web:
+    <<: *quantx
+    command: ["web", "--host", "0.0.0.0"]
+    # Loopback only. The dashboard has no login; this line is its whole
+    # security model, so do not widen it. For a phone, use a private network
+    # such as Tailscale rather than publishing the port.
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  bars:
+    <<: *quantx
+    command: ["bars"]
+    profiles: ["jobs"]
+
+  cycle:
+    <<: *quantx
+    # Paper unless .env says ALPACA_PAPER=false as well. Two switches, on purpose.
+    command: ["cycle", "--venue", "alpaca", "--strategy", "4", "--stop-policy", "evaluated"]
+    profiles: ["jobs"]

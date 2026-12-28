@@ -1,0 +1,23 @@
+# Keys, the order journal and the bar store never go into a build context: an
+# image is something people push to registries.
+.env
+.env.*
+!.env.example
+state/
+data/
+.demo/
+secrets/
+*.sqlite
+*.parquet
+
+.git/
+.venv/
+.quant/
+dist/
+**/__pycache__/
+**/node_modules/
+frontend/build/
+frontend/.svelte-kit/
+.pytest_cache/
+.ruff_cache/
+docs/screenshots/
