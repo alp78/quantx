@@ -9,17 +9,28 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   check:
+    name: Python
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+          # The lockfiles are what decide the environment. Without this the
+          # action looked for uv.lock, found nothing, and never invalidated.
+          cache-dependency-glob: "requirements*.lock"
 
+      # Both lockfiles in one resolve, exactly as a developer installs them.
+      # requirements-dev.lock is compiled *against* requirements.lock (see the
+      # command in its header) — compiled alone it pinned a different numpy,
+      # and this step failed in eleven seconds on every push.
       - name: Create environment
         run: |
           uv venv --python 3.13 .venv
@@ -39,3 +50,30 @@ jobs:
       # being reachable, and a red build should mean our code broke.
       - name: Test
         run: .venv/bin/pytest -q -m "not network"
+
+  dashboard:
+    name: Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # The API is the seam between two languages: a renamed field in
+      # quantx/web/app.py is otherwise a blank panel at runtime with nothing
+      # pointing at the cause. The JSDoc types make it a failed check instead.
+      - name: Type check
+        run: npm run check
+
+      - name: Build
+        run: npm run build
