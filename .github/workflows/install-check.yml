@@ -1,0 +1,119 @@
+# Called by CI for Linux and Windows and by CI on macOS for macOS, after the
+# wheel of the same run has been built.
+name: Install scripts
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner labels to run on, as a JSON list
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # The install scripts, run on a clean machine of each kind against the wheel
+  # just built, followed by the first things a new user does: the version, the
+  # folder, the demo, and handing the nightly job to the system's scheduler.
+  install:
+    name: Install on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+
+      - name: Install (macOS and Linux)
+        if: runner.os != 'Windows'
+        run: |
+          QUANTX_WHEEL="$(ls "$PWD"/dist/quantx_trader-*.whl)" \
+          QUANTX_CONSTRAINTS="$PWD/requirements.lock" \
+            sh install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Windows PowerShell 5.1, not PowerShell 7: it is the one every Windows
+      # machine has, and the one the published one-line command starts.
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:QUANTX_WHEEL = (Get-ChildItem dist\quantx_trader-*.whl).FullName
+          $env:QUANTX_CONSTRAINTS = (Resolve-Path requirements.lock).Path
+          .\install.ps1
+          "$HOME\.local\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: The command, and the folder it made
+        run: |
+          quantx --version
+          quantx --help
+          cd "$HOME/quantx"
+          test -f .env && test -d data && test -d state
+          quantx init --check
+
+      - name: The demo serves the dashboard
+        run: |
+          cd "$RUNNER_TEMP"
+          quantx demo --port 8000 --no-open > demo.log 2>&1 &
+          server=$!
+          for attempt in $(seq 1 60); do
+            curl -fs -o /dev/null http://127.0.0.1:8000/health && break
+            sleep 2
+          done
+          curl -fs -o /dev/null http://127.0.0.1:8000/health || { cat demo.log; exit 1; }
+          curl -fs http://127.0.0.1:8000/app | grep -q "<title>QuantX</title>"
+          curl -fs http://127.0.0.1:8000/api/summary | grep -q '"demo":true'
+          kill "$server" || true
+
+      # systemd keeps one manager per logged-in user, and a CI job is not a
+      # login. Lingering starts one, which is also what a server needs.
+      - name: Give the Linux runner a user session
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          for attempt in $(seq 1 15); do
+            test -S "/run/user/$(id -u)/bus" && break
+            sleep 1
+          done
+
+      # Registered with the real scheduler, started through it, and removed.
+      # The simulator is the venue and the folder has no bar store, so the
+      # check itself finds nothing it can trade — what is proven is that the
+      # operating system runs it, in the right folder, and that it reports.
+      - name: The nightly job registers, runs and unregisters
+        env:
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          cd "$HOME/quantx"
+          quantx schedule install
+          case "$RUNNER_OS" in
+            Linux) systemctl --user start quantx-schedule.service || true ;;
+            macOS) ;;  # the agent runs when it is loaded
+            Windows) schtasks /Run /TN QuantX ;;
+          esac
+          for attempt in $(seq 1 45); do
+            grep -q last_tick state/schedule.json && break
+            sleep 2
+          done
+          cat state/schedule.json
+          grep -q last_tick state/schedule.json
+          quantx schedule status | tee status.txt
+          grep -q "registered with the operating system" status.txt
+          grep -q "Last check  just now\|minute" status.txt
+          cat logs/schedule.log || true
+          quantx schedule remove
+          quantx schedule status | tee status.txt
+          grep -q "not registered" status.txt

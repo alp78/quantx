@@ -1,0 +1,46 @@
+# Called by CI for Windows and by CI on macOS for macOS.
+name: Tests of an installed copy
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner labels to run on, as a JSON list
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # The same tests where most people will actually run QuantX. Not the research
+  # environment the Linux job builds: what an installed copy has, which is the
+  # package's own dependencies held to the versions in the lockfile.
+  platforms:
+    name: Tests on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: "requirements*.lock"
+
+      - name: Create environment
+        run: |
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv \
+            -c requirements.lock -c requirements-dev.lock -e . pytest
+
+      - name: Test
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then python=.venv/Scripts/python.exe; else python=.venv/bin/python; fi
+          "$python" -m pytest -q -m "not network"

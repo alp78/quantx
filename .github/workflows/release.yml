@@ -130,9 +130,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # GitHub often has no macOS runner free, and cancels a job it could not
-    # place after fifteen minutes. A macOS job that fails or never starts is
-    # still shown as failed, and no longer fails the run with it.
+    # A macOS check that fails is shown as failed and does not fail the run.
+    # One that GitHub could not place on a runner is cancelled after fifteen
+    # minutes, and that still fails the run: rerun the cancelled job.
     continue-on-error: ${{ matrix.os == 'macos-latest' }}
     defaults:
       run:

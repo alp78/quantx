@@ -1,0 +1,49 @@
+# Called by CI and by CI on macOS: each run builds the wheel its install job takes.
+name: Dashboard and wheel
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    name: Dashboard and wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      # The API is the seam between two languages: a renamed field in
+      # quantx/web/app.py is otherwise a blank panel at runtime with nothing
+      # pointing at the cause. The JSDoc types make it a failed check instead.
+      - name: Type check
+        working-directory: frontend
+        run: npm run check
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+      # The wheel carries the compiled dashboard; the install job below needs
+      # the real thing, not a checkout.
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Build the wheel
+        run: uv build
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error

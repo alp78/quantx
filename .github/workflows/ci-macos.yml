@@ -1,0 +1,32 @@
+# GitHub often has no macOS runner free and cancels a job it could not place
+# after fifteen minutes. That fails the whole run, even when the job is allowed
+# to fail. The macOS jobs therefore run in a workflow of their own, so that CI
+# and its badge say what Linux and Windows found.
+name: CI on macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  platforms:
+    uses: ./.github/workflows/platform-tests.yml
+    with:
+      os: '["macos-latest"]'
+
+  dashboard:
+    uses: ./.github/workflows/build-wheel.yml
+
+  install:
+    needs: dashboard
+    uses: ./.github/workflows/install-check.yml
+    with:
+      os: '["macos-latest"]'
