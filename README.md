@@ -22,7 +22,7 @@
 
 ## Install
 
-One command. It needs no administrator rights and takes about a minute.
+One command. It needs no administrator rights and takes a minute or two.
 
 **macOS and Linux**, in Terminal:
 
