@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,10 @@ def test_the_script_does_nothing_until_its_last_line(name: str):
 
 @pytest.mark.parametrize("shell", ["sh", "dash", "bash"])
 def test_the_unix_script_is_valid_in_every_common_shell(shell: str):
+    if sys.platform == "win32":
+        # `bash` there is the launcher for a Linux subsystem that may not be
+        # installed, and nobody runs this script on Windows: it has its own.
+        pytest.skip("the Unix installer is checked on Unix")
     if shutil.which(shell) is None:
         pytest.skip(f"no {shell} on this machine")
     checked = subprocess.run(

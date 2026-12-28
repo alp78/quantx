@@ -535,6 +535,9 @@ def test_narration_refuses_rather_than_guessing_when_there_is_no_key(
 ) -> None:
     """A missing key must raise, so the caller falls back to the computed brief
     instead of printing an empty review that looks like a clean bill of health."""
+    # An installed copy has no SDK at all, and refuses one step earlier for
+    # that reason. This is about the step after it.
+    pytest.importorskip("anthropic")
     # `Settings` is frozen, so the field cannot be set — replace the object the
     # module resolved instead. Frozen is the right call for config and this is
     # the cost of it.

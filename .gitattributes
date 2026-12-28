@@ -1,0 +1,4 @@
+# A shell script with Windows line endings does not run: the shell reads the
+# carriage return as part of each word. Git on Windows would otherwise check
+# these out converted.
+*.sh text eol=lf

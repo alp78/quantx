@@ -597,7 +597,7 @@ def _register_windows(home: Path) -> str:
         raise SystemExit(
             f"Task Scheduler refused the task:\n{made.stderr.strip() or made.stdout.strip()}"
         )
-    return f"Task Scheduler (task “{WINDOWS_TASK}”)"
+    return f'Task Scheduler (task "{WINDOWS_TASK}")'
 
 
 def _registered() -> bool:

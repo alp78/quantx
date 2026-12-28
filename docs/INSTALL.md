@@ -58,6 +58,16 @@ quantx init ~/quantx
 > [!WARNING]
 > Do not `pip install quantx`. That name on PyPI belongs to an unrelated project. QuantX is installed from this repository's releases, and its package is called `quantx-trader`.
 
+### The optional narration
+
+`quantx postmortem --narrate` can ask Claude to put the weekly findings into prose. Nothing in the trading path uses it, so its package is not installed by default. To add it, install by hand with one more option, and put `ANTHROPIC_API_KEY` in `.env`:
+
+```bash
+uv tool install --python 3.13 --force --with anthropic \
+  --constraints https://github.com/alp78/quantx/releases/download/v0.3.0/constraints.txt \
+  https://github.com/alp78/quantx/releases/download/v0.3.0/quantx_trader-0.3.0-py3-none-any.whl
+```
+
 ## Where things are
 
 | What | macOS and Linux | Windows |
