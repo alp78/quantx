@@ -35,6 +35,12 @@ ib-async           # Interactive Brokers (live target)
 alpaca-py          # Alpaca (build/paper target)
 ccxt               # crypto venues
 
+# --- ai recommendations ----------------------------------------------------
+# Claude proposes stocks; a person picks. Imported only by quantx.ai and by the
+# optional narration of the weekly review — never by the trading cycle, which
+# tests/test_recommend.py holds as a fact.
+anthropic
+
 # --- config / io -----------------------------------------------------------
 pydantic
 pydantic-settings

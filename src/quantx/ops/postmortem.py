@@ -441,9 +441,9 @@ def narrate(
         import anthropic  # noqa: PLC0415
     except ModuleNotFoundError as exc:  # pragma: no cover - depends on the install
         raise RuntimeError(
-            "narration needs the anthropic package, which is deliberately not "
-            "installed with QuantX: nothing in the trading path uses it. "
-            "docs/INSTALL.md says how to add it."
+            "narration needs the anthropic package, which this install is "
+            "missing. Run the QuantX installer again; it is part of every "
+            "release from 0.4.0."
         ) from exc
 
     # From settings rather than the ambient environment, matching every other

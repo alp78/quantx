@@ -2,6 +2,8 @@
 
     quantx demo                 # the dashboard on synthetic data — start here
     quantx init                 # set up a folder to run from
+    quantx recommend            # ask Claude for stocks worth picking
+    quantx picks add NVDA       # choose what QuantX trades
     quantx web                  # the dashboard on your own state
     quantx cycle --dry-run      # one trading cycle, deciding without sending
     quantx schedule install     # run it every night from now on
@@ -53,6 +55,12 @@ COMMANDS: dict[str, Command] = {
     "init": Command(
         "quantx.tools.init", "set up a folder to run from, and say what is missing", True
     ),
+    "recommend": Command(
+        "quantx.tools.recommend", "ask Claude for stocks worth picking, with its reasons", True
+    ),
+    "picks": Command(
+        "quantx.tools.picks", "the stocks you chose to trade: list, add, remove", True
+    ),
     "web": Command("quantx.web.__main__", "the read-only dashboard, on localhost", True),
     "cycle": Command("quantx.run_cycle", "run one trading cycle and exit", True),
     "schedule": Command(
@@ -74,13 +82,14 @@ COMMANDS: dict[str, Command] = {
 #: Shown in this order, grouped by what the reader is trying to do.
 _GROUPS = (
     ("Start here", ("demo", "init")),
+    ("Choose what to trade", ("recommend", "picks")),
     ("Run", ("web", "cycle", "schedule", "bars", "universe")),
     ("Operate", ("status", "flatten", "rearm", "postmortem", "telegram")),
 )
 
 
 def _usage() -> str:
-    lines = [f"quantx {__version__} — a small automated trend-following system", ""]
+    lines = [f"quantx {__version__} — AI-assisted automated trading for US-listed stocks", ""]
     lines.append("usage: quantx <command> [options]      quantx <command> --help")
     for title, names in _GROUPS:
         lines.append("")

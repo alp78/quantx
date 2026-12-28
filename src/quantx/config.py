@@ -50,13 +50,15 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
 
-    #: Narration for quantx postmortem, and nothing else.
+    #: Claude, for ``quantx recommend`` and for the prose of ``quantx
+    #: postmortem``. Optional: with it unset the Anthropic client falls back to
+    #: a sign-in on this machine (``ant auth login``), and without either those
+    #: two commands say so and everything else runs as before.
     #:
-    #: Optional in every sense: the package is not in ``requirements.lock``, no
-    #: code path in the trading cycle reads this, and with it unset the
-    #: post-mortem prints its computed brief exactly as it otherwise would.
-    #: **No model may sit in the order path** — standing rule, and the reason
-    #: this key buys prose over already-decided findings and nothing more.
+    #: **No model sends an order** — standing rule. A model may suggest stocks
+    #: and may put findings into prose; a person picks, and the engine sizes,
+    #: stops and sells by rule. No code path in the trading cycle reads this
+    #: key or imports the SDK, and ``tests/test_recommend.py`` checks both.
     anthropic_api_key: SecretStr | None = None
 
     #: Alpaca credentials. SecretStr so they cannot be logged by accident —

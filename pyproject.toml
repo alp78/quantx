@@ -7,12 +7,12 @@ build-backend = "hatchling.build"
 # name that is free there. The command and the import are still `quantx`.
 name = "quantx-trader"
 dynamic = ["version"]
-description = "A small automated trend-following system for US stocks, with a dashboard that shows its reasoning"
+description = "AI-assisted automated trading for US-listed stocks: Claude recommends, you pick, and a rule-based engine sizes, stops and sells"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "PERINGER" }]
-keywords = ["trading", "trend-following", "backtesting", "quant", "alpaca", "dashboard"]
+keywords = ["trading", "ai", "claude", "trend-following", "backtesting", "quant", "alpaca", "dashboard"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Financial and Insurance Industry",
@@ -32,6 +32,10 @@ requires-python = ">=3.13"
 # ranges. The research scripts need the wider environment in requirements.in.
 dependencies = [
     "alpaca-py>=0.43",
+    # Claude, for `quantx recommend` and the optional prose of the weekly
+    # review. Installed with everything else and imported only by those two:
+    # the trading cycle never loads it.
+    "anthropic>=2.25",
     "ccxt>=4.5",
     "fastapi>=0.141",
     "httpx>=0.28",
@@ -45,11 +49,6 @@ dependencies = [
     "scipy>=1.18",
     "uvicorn>=0.52",
 ]
-
-[project.optional-dependencies]
-# Prose over findings the weekly post-mortem has already computed. Optional in
-# every sense: no code path in the trading cycle imports it.
-narrate = ["anthropic>=2.25"]
 
 [project.scripts]
 quantx = "quantx.cli:main"

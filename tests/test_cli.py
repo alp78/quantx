@@ -116,8 +116,11 @@ def test_init_reports_what_is_ready(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert "[x] Daily bars" in out
     assert "[x] Paper trading" in out
     assert "[ ] Digest" in out, "a blank value is not a key"
-    assert "quantx cycle --venue alpaca --strategy 4 --dry-run" in out
-    assert "quantx schedule install --venue alpaca" in out
+    assert "quantx picks add" in out
+    assert "quantx cycle --venue alpaca --strategy picks --dry-run" in out
+    assert "quantx schedule install --venue alpaca --strategy picks" in out
+    assert "quantx cycle --venue alpaca --strategy 4 --dry-run" in out, "the other way is named too"
+    assert "[ ] Suggestions" in out, "optional, so its absence does not block trading"
     assert "abc" not in out, "a status report must not echo a key"
     assert "secret" not in out
 

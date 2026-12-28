@@ -44,12 +44,21 @@ _STAGES = (
         "https://app.alpaca.markets, free; generate keys for the Paper account",
     ),
     (
+        "Suggestions",
+        ("ANTHROPIC_API_KEY",),
+        "quantx recommend",
+        "optional; a key from https://platform.claude.com, or sign in with `ant auth login`",
+    ),
+    (
         "Digest",
         ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"),
         "quantx telegram --test",
         "optional; the steps are written in .env itself",
     ),
 )
+
+#: Stages a system trades perfectly well without.
+_OPTIONAL = {"Suggestions", "Digest"}
 
 
 def template() -> Path | None:
@@ -90,7 +99,7 @@ def _report(root: Path) -> bool:
         if missing:
             print(f"  [ ] {stage:<14} missing {', '.join(missing)}")
             print(f"      {'':<14} {where}")
-            ready = ready and stage == "Digest"  # the digest is optional
+            ready = ready and stage in _OPTIONAL
         else:
             print(f"  [x] {stage:<14} ready — {then}")
     live = values.get("ALPACA_PAPER", "true").lower() == "false"
@@ -144,9 +153,16 @@ def main(argv: list[str] | None = None) -> int:
     print()
     if ready:
         print("Next, from this folder:")
-        print("  quantx universe                            once: download the price history")
-        print("  quantx cycle --venue alpaca --strategy 4 --dry-run    decide, send nothing")
-        print("  quantx schedule install --venue alpaca     then run it every night")
+        print("  quantx recommend                    ask Claude for stocks worth picking")
+        print("  quantx picks add SYMBOL ...         choose the ones you want traded")
+        print("  quantx cycle --venue alpaca --strategy picks --dry-run")
+        print("                                      decide, send nothing")
+        print("  quantx schedule install --venue alpaca --strategy picks")
+        print("                                      then run it every night")
+        print()
+        print("Or let the rule-based trend system choose instead of you:")
+        print("  quantx universe                     once: the whole market's price history")
+        print("  quantx cycle --venue alpaca --strategy 4 --dry-run")
     else:
         print("Next: paste the missing keys into .env, then check again:")
         print(f"  {_editor((root / '.env').resolve())}")
