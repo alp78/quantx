@@ -45,6 +45,7 @@ API = (
     "/api/funnel",
     "/api/cycles",
     "/api/instruments",
+    "/api/picks",
 )
 PAGES = ("/", "/book", "/metrics", "/trades", "/execution", "/funnel", "/cycles", "/positions")
 
@@ -261,6 +262,41 @@ def test_the_research_pages_render(client: TestClient, demo: DemoPaths):
     assert client.get(f"/compare?a={runs[0]}&b={runs[1]}").status_code == 200
 
 
+# -- picks and suggestions ------------------------------------------------------
+
+
+def test_the_demo_has_sample_picks(client: TestClient):
+    picks = client.get("/api/picks").json()["picks"]
+
+    assert [p["status"] for p in picks] == ["active", "active", "active", "closed"]
+    assert all(p["held"] for p in picks[:3]), "the active ones are in the simulated book"
+    assert picks[3]["closed_reason"] == "stop"
+    assert {p["source"] for p in picks} == {"ai", "you"}
+
+
+def test_the_demo_shortlist_says_no_model_was_asked(client: TestClient):
+    """Invented prose shown as Claude's would be the one page here that lied."""
+    run = client.get("/api/picks").json()["recommendation"]
+
+    assert run["model"] == "demo"
+    assert "no model was asked" in run["summary"]
+    assert len(run["choices"]) == 4
+    for choice in run["choices"]:
+        assert choice["why"].startswith("Sample text.")
+        assert choice["risk"].startswith("Sample text.")
+        assert choice["name"] == "An invented company"
+        assert choice["facts"]["close"] > 0, "the numbers are measured from the invented bars"
+        assert choice["facts"]["vs200"] is not None
+
+
+def test_no_route_of_the_dashboard_can_change_anything(demo: DemoPaths):
+    """Picks are shown here and chosen in a terminal. A write route would be a way
+    to place orders from a browser tab, on a server that has no login."""
+    for route in _app(demo).routes:
+        methods = getattr(route, "methods", None) or set()
+        assert methods <= {"GET", "HEAD"}, f"{getattr(route, 'path', route)} accepts {methods}"
+
+
 # -- the new endpoints, against nothing ----------------------------------------
 
 
@@ -288,6 +324,8 @@ def test_the_new_endpoints_degrade_to_empty_not_to_an_error(tmp_path: Path):
 
     summary = empty.get("/api/summary").json()
     assert summary["demo"] is False
+
+    assert empty.get("/api/picks").json() == {"picks": [], "recommendation": None}
     assert summary["venue"] is None
     assert summary["limits"]["flatten"] == pytest.approx(
         settings.kill_switch_max_drawdown_pct / 100

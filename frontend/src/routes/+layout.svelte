@@ -11,6 +11,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Logo from '#lib/components/brand/Logo.svelte';
 	import LayoutDashboard from 'lucide-svelte/icons/layout-dashboard';
+	import Sparkles from 'lucide-svelte/icons/sparkles';
 	import Layers from 'lucide-svelte/icons/layers';
 	import ChartCandlestick from 'lucide-svelte/icons/chart-candlestick';
 	import ArrowLeftRight from 'lucide-svelte/icons/arrow-left-right';
@@ -35,6 +36,7 @@
 	// under /app, and `resolve` is what knows that.
 	const nav = [
 		{ id: '/', to: resolve('/'), label: 'Overview', icon: LayoutDashboard, asks: 'Does today need you?' },
+		{ id: '/picks', to: resolve('/picks'), label: 'Picks', icon: Sparkles, asks: 'What did you choose, and what does Claude suggest?' },
 		{ id: '/book', to: resolve('/book'), label: 'Book', icon: Layers, asks: 'What is held, and how close is each stop?' },
 		{ id: '/inspect', to: resolve('/inspect'), label: 'Inspect', icon: ChartCandlestick, asks: 'Why does the system hold this?' },
 		{ id: '/trades', to: resolve('/trades'), label: 'Trades', icon: ArrowLeftRight, asks: 'How did the closed trades end?' },

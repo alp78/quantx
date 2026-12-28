@@ -178,3 +178,55 @@
  */
 
 export {};
+
+/**
+ * @typedef {object} Pick
+ * @property {string} symbol
+ * @property {'active'|'selling'|'closed'} status
+ * @property {boolean} held  in the book right now
+ * @property {string} added
+ * @property {'you'|'ai'} source  where the idea came from; a person chose it either way
+ * @property {string} note
+ * @property {string|null} closed
+ * @property {string|null} closed_reason
+ */
+
+/**
+ * Measured from daily closes, by code. Percentages except close and usd_day.
+ * @typedef {object} Facts
+ * @property {string} symbol
+ * @property {string} as_of
+ * @property {number} close
+ * @property {number|null} m1
+ * @property {number|null} m6
+ * @property {number|null} m12
+ * @property {number|null} vs200
+ * @property {number|null} vol
+ * @property {number|null} high
+ * @property {number|null} usd_day
+ */
+
+/**
+ * @typedef {object} Suggestion
+ * @property {string} symbol
+ * @property {string} name
+ * @property {string} why   the model's words
+ * @property {string} risk  the model's words
+ * @property {Facts} facts
+ */
+
+/**
+ * @typedef {object} RecommendationRun
+ * @property {string} when
+ * @property {string} brief
+ * @property {string} model
+ * @property {string} summary
+ * @property {Suggestion[]} choices
+ * @property {{symbol: string, reason: string}[]} dropped
+ */
+
+/**
+ * @typedef {object} Picks
+ * @property {Pick[]} picks
+ * @property {RecommendationRun|null} recommendation
+ */

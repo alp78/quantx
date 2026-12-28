@@ -70,6 +70,9 @@ export const api = {
 	 *  diagnostic — an exit book that is all `delisted` is a data problem. */
 	exitReasons: () => get('/api/exit-reasons'),
 	cycles: () => get('/api/cycles'),
+	/** The stocks the owner chose, and the latest shortlist Claude suggested.
+	 *  Read-only like the rest: choosing happens in a terminal. */
+	picks: () => get('/api/picks'),
 	/** The book at the last cycle's marks: value, unrealised P/L and room to
 	 *  the stop per position, plus invested against cash. */
 	book: () => get('/api/book'),

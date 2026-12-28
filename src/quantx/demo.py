@@ -36,7 +36,8 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -46,6 +47,9 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
+from quantx.ai.recommend import Recommendation
+from quantx.ai.recommend import facts as measure
+from quantx.ai.recommend import save as save_recommendation
 from quantx.config import settings
 from quantx.data.store import BarStore
 from quantx.execution.ids import client_order_id
@@ -58,6 +62,7 @@ from quantx.ops.metrics import (
     ShortfallRow,
 )
 from quantx.ops.trades import closed_trades
+from quantx.picks import PickBook
 from quantx.research.panel import Panel
 from quantx.research.runs import RunStore
 from quantx.research.synthetic import ou_process
@@ -805,6 +810,7 @@ def build_demo(root: Path, *, seed: int = 52, today: date | None = None) -> Demo
     _write_journal(paths.journal, sim, calendar, recorder)
     _record_trades(paths.journal, recorder.store, unrecorded=5)
     _research_runs(paths.runs, seed, anchor)
+    _sample_picks(paths.journal.parent, sorted(sim.book), frames, anchor)
 
     logger.info(
         "demo: {} symbols, {} cycles, {} orders, {} held — in {}",
@@ -815,6 +821,72 @@ def build_demo(root: Path, *, seed: int = 52, today: date | None = None) -> Demo
         root,
     )
     return paths
+
+
+def _sample_picks(
+    state: Path, held: Sequence[str], frames: Mapping[str, pd.DataFrame], anchor: date
+) -> None:
+    """A list of picks and one shortlist, so the Picks page has something to show.
+
+    **No model is asked.** The measured numbers beside each suggestion are
+    computed from the invented bars by the same function a real run uses; the
+    words are placeholders that say they are placeholders, and the model is
+    named ``demo``. A demo that showed invented prose as Claude's would be the
+    one page of this dashboard that lied.
+    """
+    if len(held) < 3:
+        return
+    picked, stopped = held[:3], next((s for s in sorted(frames) if s not in held), None)
+    book = PickBook(state / "picks.json")
+    for place, symbol in enumerate(picked):
+        book.add(
+            Symbol(symbol),
+            today=anchor - timedelta(days=40 - 9 * place),
+            source="you" if place == 2 else "ai",
+            note="sample pick" if place == 2 else "",
+        )
+    if stopped is not None:
+        book.add(Symbol(stopped), today=anchor - timedelta(days=70), source="ai")
+        book.settle({Symbol(stopped): "stop"}, today=anchor - timedelta(days=12))
+    book.save()
+
+    # Two that were picked and the two strongest that were not, so the sample
+    # reads like an answer to its own brief and not like a random draw.
+    facts = {s: measure(Symbol(s), frames[s]) for s in sorted(frames) if s != stopped}
+    spare = sorted(
+        (s for s, f in facts.items() if s not in held and f is not None and f.vs200 is not None),
+        key=lambda s: -(getattr(facts[s], "vs200", 0.0) or 0.0),
+    )
+    choices: list[dict[str, Any]] = []
+    for symbol in [*picked[:2], *spare[:2]]:
+        measured = facts[symbol]
+        if measured is None:
+            continue
+        choices.append(
+            {
+                "symbol": symbol.removesuffix(".US"),
+                "name": "An invented company",
+                "why": "Sample text. In a real run, Claude says here why this stock fits "
+                "your brief, using only the measured numbers shown beside it.",
+                "risk": "Sample text. And here, the main risk it sees.",
+                "facts": asdict(measured),
+            }
+        )
+    save_recommendation(
+        state / "recommendations.json",
+        Recommendation(
+            when=f"{anchor - timedelta(days=3):%Y-%m-%d}T08:00:00Z",
+            brief="Established companies in a steady uptrend, suited to being held for months.",
+            model="demo",
+            summary="This is the built-in demo: no model was asked, and the tickers are "
+            "invented. In your own folder, `quantx recommend` asks Claude and checks each "
+            "candidate against real prices.",
+            choices=choices,
+            dropped=[
+                {"symbol": "XMPL", "reason": "too thinly traded, or listed too recently to tell"}
+            ],
+        ),
+    )
 
 
 def _choose_delistings(rehearsal: _Simulation, calendar: pd.DatetimeIndex) -> dict[str, int]:

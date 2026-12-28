@@ -37,8 +37,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
+from quantx.ai.recommend import load as load_recommendations
 from quantx.config import settings
 from quantx.demo import DEMO_VENUE
+from quantx.picks import PickBook
 from quantx.research.runs import RunStore
 from quantx.risk.kill_switch import KillSwitch
 from quantx.types import Symbol
@@ -65,6 +67,8 @@ def create_app(
     journal, rather than the app reaching for global settings at request time.
     """
     view = JournalView(journal_path or settings.state_dir / "orders.sqlite")
+    # Where the picks and the recommendations live: beside the journal.
+    state_dir = (journal_path or settings.state_dir / "orders.sqlite").parent
     metrics = MetricsView(metrics_path or settings.state_dir / "metrics.sqlite")
     runs = RunStore(runs_root or settings.state_dir / "runs")
     instruments = InstrumentReader(
@@ -178,7 +182,14 @@ def create_app(
         }
         return JSONResponse(payload, status_code=200 if report.ok else 503)
 
-    register_api(app, view=view, metrics=metrics, limits=limits, instruments=instruments)
+    register_api(
+        app,
+        view=view,
+        metrics=metrics,
+        limits=limits,
+        instruments=instruments,
+        state_dir=state_dir,
+    )
     # The server-rendered pages link to the SPA only when there is one to link
     # to: a clone that has never run `npm run build` must not offer a 404.
     templates.env.globals["spa_mounted"] = mount_spa(app)
@@ -370,6 +381,7 @@ def register_api(
     metrics: MetricsView,
     limits: KillSwitch,
     instruments: InstrumentReader,
+    state_dir: Path,
 ) -> None:
     """The connector: JSON for anything that is not a browser.
 
@@ -603,6 +615,42 @@ def register_api(
         if payload is None:
             raise HTTPException(status_code=404, detail=f"no stored bars for {symbol}")
         return JSONResponse(payload.as_dict())
+
+    @app.get("/api/picks")
+    def api_picks() -> JSONResponse:
+        """The stocks the owner chose, and the latest shortlist Claude gave them.
+
+        Two files read as they are. There is no route that adds or removes a
+        pick, and there will not be one on this server: it has no
+        authentication because it cannot change anything, and a page that could
+        put a symbol on the list the cycle trades would be a way to place
+        orders from a browser tab. Picking is ``quantx picks add``, in a
+        terminal, by the person whose account it is.
+        """
+        try:
+            book = list(PickBook(state_dir / "picks.json"))
+        except SystemExit as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        held = {str(p.symbol) for p in view.positions()}
+        runs = load_recommendations(state_dir / "recommendations.json")
+        return JSONResponse(
+            {
+                "picks": [
+                    {
+                        "symbol": str(pick.symbol),
+                        "status": pick.status,
+                        "held": str(pick.symbol) in held,
+                        "added": pick.added,
+                        "source": pick.source,
+                        "note": pick.note,
+                        "closed": pick.closed,
+                        "closed_reason": pick.closed_reason,
+                    }
+                    for pick in book
+                ],
+                "recommendation": runs[0] if runs else None,
+            }
+        )
 
     @app.get("/api/cycles")
     def api_cycles() -> JSONResponse:
