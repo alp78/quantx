@@ -12,9 +12,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.config import settings
-from quant.data import BarStore
-from quant.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
+from quantx.config import settings
+from quantx.data import BarStore
+from quantx.types import OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
 
 SYMBOL = Symbol("BTC/USDT")
 PROVIDER = "testvenue"

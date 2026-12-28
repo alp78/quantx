@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from quant.research.selection import (
+from quantx.research.selection import (
     ParamScore,
     deflated_sharpe,
     expand_grid,
@@ -23,9 +23,9 @@ from quant.research.selection import (
     select_plateau,
     trial_sharpe_variance,
 )
-from quant.research.synthetic import mean_reverting_bars, random_walk_bars
-from quant.research.walkforward import make_folds, walk_forward
-from quant.strategies.signals import zscore_reversion
+from quantx.research.synthetic import mean_reverting_bars, random_walk_bars
+from quantx.research.walkforward import make_folds, walk_forward
+from quantx.strategies.signals import zscore_reversion
 
 GRID = expand_grid({"lookback": [10, 15, 20, 30, 40], "entry_z": [0.5, 1.0, 1.5, 2.0]})
 

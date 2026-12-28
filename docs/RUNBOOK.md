@@ -23,12 +23,12 @@ money.
 ### Something is wrong and I do not know what
 
 ```bash
-cd ~/quant
-.quant/bin/python scripts/flatten.py --dry-run    # look first
-.quant/bin/python scripts/flatten.py --confirm    # then close everything
+cd ~/quantx
+.venv/bin/quantx flatten --dry-run    # look first
+.venv/bin/quantx flatten --confirm    # then close everything
 ```
 
-`flatten.py` asks the **venue** what is open and closes it. It does not consult
+`quantx flatten` asks the **venue** what is open and closes it. It does not consult
 the strategy or the journal's opinion of what should be held, so it still works
 when those are the thing that is broken.
 
@@ -39,8 +39,8 @@ own web interface.
 ### Stop it trading again
 
 ```bash
-systemctl --user stop quant.timer      # stops future cycles
-systemctl --user status quant.timer    # confirm it is dead
+systemctl --user stop quantx.timer      # stops future cycles
+systemctl --user status quantx.timer    # confirm it is dead
 ```
 
 Stopping the *timer* is what matters. Stopping only the service lets the timer
@@ -51,10 +51,10 @@ start it again at the next tick.
 ## 2. Find out what happened
 
 ```bash
-.quant/bin/python scripts/status.py --venue alpaca
+.venv/bin/quantx status --venue alpaca
 ```
 
-**Pass the venue the journal was actually written against.** `status.py`
+**Pass the venue the journal was actually written against.** `quantx status`
 reconciles, and reconciliation *writes* — its method is to ask the broker "do
 you have this order?" and treat "no" as proof the order never landed. Asked of
 the wrong broker every answer is no. Run against the paper broker with live
@@ -68,7 +68,7 @@ still `paper`, because that is the right default for a rehearsal.
 
 Or open the dashboard at <http://127.0.0.1:8000> — same journal, same facts,
 laid out for reading. It is **read-only and cannot place an order**, so nothing
-on it can make a situation worse; if the two ever disagree, `status.py` and the
+on it can make a situation worse; if the two ever disagree, `quantx status` and the
 journal are the truth and the dashboard has a bug.
 
 | Page | Answers |
@@ -112,7 +112,7 @@ trading, at whatever the last mark happened to be. Without the distinction a
 round trip is a bare P&L number and those two are indistinguishable, which
 matters because they call for opposite responses — one is nothing, the other
 says the liquidity filter is letting names through it should be dropping. A
-trade this process did not close, such as a manual sale or a `flatten.py` run,
+trade this process did not close, such as a manual sale or a `quantx flatten` run,
 reads `unrecorded`. The distribution on `/trades` is the thing to look at, not
 any single row.
 
@@ -135,7 +135,7 @@ Read it in this order:
 Logs:
 
 ```bash
-journalctl --user -u quant.service -n 200 --no-pager
+journalctl --user -u quantx.service -n 200 --no-pager
 ```
 
 Every decision is logged, **including the ones that did not fire**. If you are
@@ -149,8 +149,8 @@ asking "why didn't it buy?", search for `decision skipped`.
 by just letting the timer fire, or by hand:
 
 ```bash
-.quant/bin/python scripts/status.py    # confirm state first
-systemctl --user start quant.service
+.venv/bin/quantx status    # confirm state first
+systemctl --user start quantx.service
 ```
 
 Reconciliation runs before anything else and resolves every unfinished order by
@@ -179,14 +179,14 @@ likelihood: a manual trade, a venue-side liquidation, a fill that arrived after
 the last `collect_fills`, or a genuine bug.
 
 **Do not** trade to close the gap automatically. Establish the cause first —
-`status.py` names the symbol and both quantities, and the venue's own trade
+`quantx status` names the symbol and both quantities, and the venue's own trade
 history is authoritative for the "when".
 
 Once you know what caused it and have decided the position is not this
 process's to manage, record it as the baseline:
 
 ```bash
-.quant/bin/python scripts/status.py --accept-drift
+.venv/bin/quantx status --accept-drift
 ```
 
 That stores the *residual* — the venue's position minus what the journal
@@ -212,7 +212,7 @@ unreachable; treat that as an outage (§5).
 
 ### The kill switch has tripped
 
-`status.py` prints the state. `FLATTEN` means the cycle closes everything and
+`quantx status` prints the state. `FLATTEN` means the cycle closes everything and
 **cancels every resting order** — that is the design, not a fault. Cancelling
 matters as much as selling: this system submits after the close, so for most of
 the day the whole book is unfilled orders and nothing else. Selling positions
@@ -234,8 +234,8 @@ A flatten **latches**. Every later cycle reports `HALTED`, trades nothing, and
 exits non-zero until you clear it:
 
 ```bash
-.quant/bin/python scripts/rearm.py                        # what happened
-.quant/bin/python scripts/rearm.py --clear "what you concluded"
+.venv/bin/quantx rearm                        # what happened
+.venv/bin/quantx rearm --clear "what you concluded"
 ```
 
 The latch exists because without it the switch is a one-way door. Flattening
@@ -257,7 +257,7 @@ Bars are re-downloadable; the journal is not. Safe to do:
 
 ```bash
 mv data/parquet/eodhd data/parquet/eodhd.suspect
-.quant/bin/python scripts/build_universe.py
+.venv/bin/quantx universe
 ```
 
 Never do this to `state/`.
@@ -265,12 +265,12 @@ Never do this to `state/`.
 ### The bars are stale / "refusing to trade on stale data"
 
 ```bash
-.quant/bin/python scripts/update_bars.py --dry-run   # which sessions are missing
-.quant/bin/python scripts/update_bars.py             # fetch them
-systemctl --user status quant-ingest.service         # why the timer's run failed
+.venv/bin/quantx bars --dry-run   # which sessions are missing
+.venv/bin/quantx bars             # fetch them
+systemctl --user status quantx-ingest.service         # why the timer's run failed
 ```
 
-`quant-ingest.timer` refreshes the store at 23:00 UTC on weekdays, 45 minutes
+`quantx-ingest.timer` refreshes the store at 23:00 UTC on weekdays, 45 minutes
 before the cycle. Three API calls a session, plus one per symbol that had a
 split or dividend.
 
@@ -296,7 +296,7 @@ and refetches those symbols' whole history. On the first live run that was 11
 symbols, including CAG, CFG and STZ.
 
 A store more than ten days behind is a **restore, not a refresh** — the refresh
-caps its catch-up rather than walking back forever, and `build_universe.py`
+caps its catch-up rather than walking back forever, and `quantx universe`
 fetches deep history far more efficiently.
 
 ---
@@ -307,7 +307,7 @@ The venue is chosen per run and paper is the default. **Two independent
 switches must agree before a real order can leave this machine:**
 
 ```bash
-.quant/bin/python -m quant.run_cycle --venue alpaca --strategy 4   # paper
+.venv/bin/quantx cycle --venue alpaca --strategy 4   # paper
 ```
 
 That is still paper. Live also requires `ALPACA_PAPER=false` in `.env`. One
@@ -337,7 +337,7 @@ a day of a system that holds for months costs almost nothing; trading on stale
 prices or resubmitting into an unknown state costs a lot.
 
 ```bash
-systemctl --user stop quant.timer
+systemctl --user stop quantx.timer
 ```
 
 Restart the timer when the venue is confirmed healthy. Reconciliation on the
@@ -369,7 +369,7 @@ failure logs `metrics: ... failed — trading is unaffected` and the cycle
 continues. If you ever want it off entirely, `--no-metrics`.
 
 New columns are added to `state/metrics.sqlite` on the next cycle, by
-`_MIGRATIONS` in `quant/ops/metrics.py`. Migrations there are **additive only**
+`_MIGRATIONS` in `quantx/ops/metrics.py`. Migrations there are **additive only**
 — `position_metrics` is a daily sample that cannot be recovered once lost, so
 nothing that could drop a row belongs in a constructor. The dashboard opens the
 file `mode=ro` and therefore cannot migrate it; started against a database
@@ -380,9 +380,9 @@ older than itself it degrades to "unknown" rather than failing.
 ## 6b. The weekly read
 
 ```bash
-.quant/bin/python scripts/postmortem.py            # last 7 days
-.quant/bin/python scripts/postmortem.py --days 30
-.quant/bin/python scripts/postmortem.py --narrate  # + prose, if a key is set
+.venv/bin/quantx postmortem            # last 7 days
+.venv/bin/quantx postmortem --days 30
+.venv/bin/quantx postmortem --narrate  # + prose, if a key is set
 ```
 
 Read-only, safe while a cycle is in flight, and **exits non-zero when something
@@ -390,7 +390,7 @@ needs attention** so a timer can run it and be noticed without anyone reading
 the output.
 
 The findings are threshold comparisons written in Python — see
-`quant/ops/postmortem.py` for each one and where its bound comes from. The ones
+`quantx/ops/postmortem.py` for each one and where its bound comes from. The ones
 worth knowing:
 
 | Finding | Fires when | Why it is set there |
@@ -410,7 +410,7 @@ is wrong is a report that teaches you to skim it.
 optional in every sense that matters: `anthropic` is not in `requirements.lock`,
 the model never touches the database, it is never asked what a finding *is*, and
 the computed brief above it is the authoritative report. **No model sits in the
-order path** — `quant.run_cycle` does not import `quant.ops.postmortem` and must
+order path** — `quantx.run_cycle` does not import `quantx.ops.postmortem` and must
 not start.
 
 ---
@@ -422,8 +422,8 @@ The plan requires this runbook to be **rehearsed**, not merely written.
 Rehearse against a scratch directory, never live state:
 
 ```bash
-.quant/bin/python scripts/status.py  --state-dir /tmp/rehearse
-.quant/bin/python scripts/flatten.py --state-dir /tmp/rehearse --dry-run
+.venv/bin/quantx status  --state-dir /tmp/rehearse
+.venv/bin/quantx flatten --state-dir /tmp/rehearse --dry-run
 ```
 
 | Date | Rehearsed | Result |

@@ -14,9 +14,9 @@ from datetime import UTC, date, datetime
 import pandas as pd
 import pytest
 
-from quant.data import BarStore
-from quant.data.refresh import refresh, sessions_to_fetch
-from quant.types import ADJ_FACTOR, OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
+from quantx.data import BarStore
+from quantx.data.refresh import refresh, sessions_to_fetch
+from quantx.types import ADJ_FACTOR, OHLCV_COLUMNS, TIMESTAMP_INDEX, Symbol, Timeframe
 
 TF = Timeframe.D1
 BENCH = Symbol("SPY.US")

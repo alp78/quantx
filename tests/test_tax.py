@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import pandas as pd
 import pytest
 
-from quant.research.tax import (
+from quantx.research.tax import (
     SAFE_HARBOUR_TURNOVER,
     annual_turnover,
     assess_safe_harbour,

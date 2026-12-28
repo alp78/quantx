@@ -14,19 +14,19 @@ from pathlib import Path
 
 import pytest
 
-from quant.config import settings
-from quant.execution.broker import OrderRejectedError
-from quant.execution.cycle import TradingCycle, target_to_orders
-from quant.execution.ids import client_order_id
-from quant.execution.journal import OrderJournal
-from quant.execution.paper import PaperBroker
-from quant.execution.reconcile import VenueMismatchError, reconcile
-from quant.execution.state import OrderState
-from quant.notify.telegram import TelegramNotifier, format_digest
-from quant.risk.kill_switch import KillSwitch, TradingState
-from quant.run_cycle import load_targets, main, notify
-from quant.strategies.targets import PositionState
-from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Position, Symbol
+from quantx.config import settings
+from quantx.execution.broker import OrderRejectedError
+from quantx.execution.cycle import TradingCycle, target_to_orders
+from quantx.execution.ids import client_order_id
+from quantx.execution.journal import OrderJournal
+from quantx.execution.paper import PaperBroker
+from quantx.execution.reconcile import VenueMismatchError, reconcile
+from quantx.execution.state import OrderState
+from quantx.notify.telegram import TelegramNotifier, format_digest
+from quantx.risk.kill_switch import KillSwitch, TradingState
+from quantx.run_cycle import load_targets, main, notify
+from quantx.strategies.targets import PositionState
+from quantx.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Position, Symbol
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -308,7 +308,7 @@ def test_an_old_intent_is_cancelled_rather_than_left_to_fire_late(
 def test_reconciling_against_the_wrong_venue_is_refused(journal: OrderJournal, broker: PaperBroker):
     """The one that cost ten live orders.
 
-    ``scripts/status.py`` defaults to the paper broker, opens the shared
+    ``quantx status`` defaults to the paper broker, opens the shared
     journal, and calls ``reconcile``, which writes. Pointed at a journal full of
     live Alpaca orders it asked the paper broker about each one, got "no", and
     rewrote all ten from SUBMITTED to INTENT as "confirmed absent at the venue".
@@ -503,7 +503,7 @@ def test_a_flatten_stays_latched_until_a_human_clears_it(journal: OrderJournal):
 
 
 def test_clearing_a_halt_without_moving_the_peak_would_re_trip(journal: OrderJournal):
-    """Which is why rearm.py does both, and why reset_peak exists at all."""
+    """Which is why `quantx rearm` does both, and why reset_peak exists at all."""
     venue = RestingBroker()
     journal.record_equity(venue.get_equity() * Decimal(10))  # the old peak
 
@@ -949,7 +949,7 @@ def test_save_positions_is_all_or_nothing(journal: OrderJournal, monkeypatch):
 
     # Fails while building the rows for executemany — i.e. after the DELETE has
     # run, which is precisely the window the transaction has to cover.
-    monkeypatch.setattr("quant.execution.journal._bar_time", explode)
+    monkeypatch.setattr("quantx.execution.journal._bar_time", explode)
     with pytest.raises(sqlite3.OperationalError):
         journal.save_positions({Symbol("BBB"): state}, calendar=calendar)
     monkeypatch.undo()

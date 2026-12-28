@@ -1,9 +1,9 @@
 """TEST C — reproduce Bensdorp's published results on real data.
 
-    .quant/bin/python scripts/test_c.py             # both systems, 1995-2019
-    .quant/bin/python scripts/test_c.py 1 2000      # System 1 only, from 2000
-    .quant/bin/python scripts/test_c.py --evaluated # stops checked at the close
-    .quant/bin/python scripts/test_c.py --save      # also record it in the run store
+    .venv/bin/python scripts/test_c.py             # both systems, 1995-2019
+    .venv/bin/python scripts/test_c.py 1 2000      # System 1 only, from 2000
+    .venv/bin/python scripts/test_c.py --evaluated # stops checked at the close
+    .venv/bin/python scripts/test_c.py --save      # also record it in the run store
 
 ``--evaluated`` re-runs the same systems without a resting stop, which is what a
 venue that will not hold one on a fractional position forces. The difference
@@ -65,10 +65,10 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from quant.config import settings
-from quant.data.bulk import load_universe
-from quant.data.store import BarStore
-from quant.research.config import (
+from quantx.config import settings
+from quantx.data.bulk import load_universe
+from quantx.data.store import BarStore
+from quantx.research.config import (
     BENCHMARK,
     IBKR_COMMISSION_PER_SHARE,
     IBKR_MIN_COMMISSION,
@@ -77,14 +77,14 @@ from quant.research.config import (
     SLIPPAGE_RATE,
     UNIVERSE_PATH,
 )
-from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown, max_drawdown_duration
-from quant.research.panel import Panel
-from quant.research.portfolio import PortfolioResult, PortfolioStrategy, run_portfolio
-from quant.research.runs import RunStore
-from quant.research.tax import assess_safe_harbour
-from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
-from quant.strategies.targets import StopPolicy
-from quant.types import Symbol, Timeframe
+from quantx.research.metrics import EQUITY_PERIODS, cagr, max_drawdown, max_drawdown_duration
+from quantx.research.panel import Panel
+from quantx.research.portfolio import PortfolioResult, PortfolioStrategy, run_portfolio
+from quantx.research.runs import RunStore
+from quantx.research.tax import assess_safe_harbour
+from quantx.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quantx.strategies.targets import StopPolicy
+from quantx.types import Symbol, Timeframe
 
 
 @dataclass(frozen=True)
@@ -131,7 +131,7 @@ def load_panel(store: BarStore, symbols: list[Symbol], start: datetime) -> Panel
         if len(frame) >= 250:
             bars[symbol] = frame
     if not bars:
-        raise SystemExit("no symbols in the store — run scripts/build_universe.py first")
+        raise SystemExit("no symbols in the store — run quantx universe first")
     logger.info("loaded {:,} symbols with usable history", len(bars))
     return Panel.from_bars(bars)
 
@@ -305,7 +305,7 @@ def main() -> int:
 
     store = BarStore(settings.parquet_dir)
     if not UNIVERSE_PATH.exists():
-        logger.error("universe not built — run scripts/build_universe.py")
+        logger.error("universe not built — run quantx universe")
         return 1
 
     logger.info("stop policy: {}", policy.value)

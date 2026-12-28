@@ -22,9 +22,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.research.engine import run_backtest
-from quant.research.synthetic import random_walk_bars
-from quant.strategies.signals import perfect_foresight, sma_crossover
+from quantx.research.engine import run_backtest
+from quantx.research.synthetic import random_walk_bars
+from quantx.strategies.signals import perfect_foresight, sma_crossover
 
 N_SEEDS = 60
 N_BARS = 750

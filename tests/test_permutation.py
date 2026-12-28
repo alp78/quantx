@@ -12,8 +12,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.research.panel import Panel
-from quant.research.permutation import (
+from quantx.research.panel import Panel
+from quantx.research.permutation import (
     PermutationResult,
     panel_permutation_test,
     permutation_order,
@@ -21,8 +21,8 @@ from quant.research.permutation import (
     permute_panel,
     permute_series,
 )
-from quant.research.synthetic import random_walk_bars
-from quant.types import Symbol
+from quantx.research.synthetic import random_walk_bars
+from quantx.types import Symbol
 
 
 @pytest.fixture

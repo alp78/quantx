@@ -14,9 +14,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.data import DataQualityError, Severity, check_frame, check_result
-from quant.data.provider import FetchResult
-from quant.types import Symbol, Timeframe
+from quantx.data import DataQualityError, Severity, check_frame, check_result
+from quantx.data.provider import FetchResult
+from quantx.types import Symbol, Timeframe
 from tests.conftest import make_bars
 
 TF = Timeframe.D1

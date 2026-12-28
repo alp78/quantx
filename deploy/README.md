@@ -13,14 +13,27 @@ Everything durable lives in `state/`, and the whole recovery story is in
 
 ## Install (user units, no root)
 
+The units find the system at `~/quantx` (`%h/quantx` in the unit files): the
+checkout, its environment in `.venv`, and beside them `.env`, `data/` and
+`state/`. Set it up there, or change the paths in each unit before copying it:
+
+```bash
+git clone https://github.com/alp78/quantx.git ~/quantx && cd ~/quantx
+uv venv --python 3.13 .venv
+# The lockfile, not the package's own ranges: a box installs the exact set the
+# test suite ran against, and never resolves anything on its own.
+uv pip install --python .venv/bin/python -r requirements.lock -e .
+.venv/bin/quantx init          # writes .env, creates data/ and state/
+```
+
 ```bash
 mkdir -p ~/.config/systemd/user
-cp deploy/quant-ingest.service deploy/quant-ingest.timer \
-   deploy/quant.service deploy/quant.timer ~/.config/systemd/user/
+cp deploy/quantx-ingest.service deploy/quantx-ingest.timer \
+   deploy/quantx.service deploy/quantx.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 
-systemctl --user enable --now quant-ingest.timer   # refresh bars
-systemctl --user enable --now quant.timer          # trade
+systemctl --user enable --now quantx-ingest.timer   # refresh bars
+systemctl --user enable --now quantx.timer          # trade
 
 # Survive logout — otherwise user units stop when the session ends, which on a
 # VPS means the timer silently stops the first time you disconnect.
@@ -32,9 +45,80 @@ only the first one for a while.** Refreshing bars touches no money; a mistake
 there costs a re-run. The trading timer places orders unattended, and it is
 worth having watched a few cycles by hand before nobody is watching.
 
+## Moving a box from `quant` to `quantx`
+
+The project was called `quant` before it was QuantX. A box set up then has the
+checkout at `~/quant`, an environment in `.quant`, units named `quant*` and a
+package imported as `quant`. None of that stops working on its own — installed
+units are copies — but the two must not run side by side: both would trade the
+same account from the same journal.
+
+**Do it between cycles, with the timers stopped, and take the backup first.**
+
+```bash
+# 1. Stop the old system and confirm nothing is mid-cycle.
+systemctl --user disable --now quant.timer quant-ingest.timer quant-web.service
+systemctl --user status quant.service          # must not be running
+
+# 2. Back up the one irreplaceable file.
+sqlite3 ~/quant/state/orders.sqlite ".backup '$HOME/orders.before-rename.sqlite'"
+
+# 3. Move the folder. state/, data/ and .env move with it, untouched.
+mv ~/quant ~/quantx && cd ~/quantx
+
+# 4. Point it at the new repository and take the new code.
+git remote set-url origin https://github.com/alp78/quantx.git
+git fetch origin && git checkout main && git reset --hard origin/main
+
+# 5. A fresh environment under the new name. The old one has the old path
+#    written into every script in it, so it is replaced rather than moved.
+rm -rf .quant
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r requirements.lock -e .
+
+# 6. Look before trading. Nothing here sends an order.
+.venv/bin/quantx init --check
+.venv/bin/quantx status --venue alpaca
+.venv/bin/quantx cycle --venue alpaca --strategy 4 --dry-run
+
+# 7. Swap the units, then start the timers again.
+rm ~/.config/systemd/user/quant.service ~/.config/systemd/user/quant.timer \
+   ~/.config/systemd/user/quant-ingest.service ~/.config/systemd/user/quant-ingest.timer \
+   ~/.config/systemd/user/quant-web.service
+cp deploy/quantx*.service deploy/quantx*.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now quantx-ingest.timer quantx.timer quantx-web.service
+```
+
+Step 4 uses `reset --hard` because the public repository's history was rewritten
+before publication: the old `main` and the new one share no commits, so a pull
+cannot fast-forward. `state/`, `data/` and `.env` are ignored by git and are not
+touched by it.
+
+The journal needs no migration. Order ids are derived from the cycle, the system
+name, the symbol and the side, none of which changed, so a cycle replayed after
+the move computes the ids it would have computed before it.
+
+## With Docker instead
+
+[`compose.yaml`](../compose.yaml) runs the same three roles from the published
+image, against the folder it is started in:
+
+```bash
+cd ~/quantx                          # the folder with .env, data/ and state/
+docker compose up -d web             # dashboard on 127.0.0.1:8000
+docker compose run --rm bars         # refresh the bar store
+docker compose run --rm cycle        # one trading cycle
+```
+
+There is no scheduler in the compose file, for the reason the units are timers
+and not daemons: the cycle is a one-shot, and something outside it decides when.
+Schedule the two `run` lines with cron or a systemd timer, bars forty-five
+minutes before the cycle.
+
 ## Two timers, and why they are not chained
 
-`quant-ingest.timer` refreshes the bar store at 23:00 UTC. `quant.timer` runs
+`quantx-ingest.timer` refreshes the bar store at 23:00 UTC. `quantx.timer` runs
 the cycle at 23:45. The gap is the point: the cycle decides on the last stored
 bar, so a refresh that has not finished means the cycle either trades
 yesterday's signal or refuses to trade at all.
@@ -53,15 +137,15 @@ the account does nothing for a week and everything looks fine.
 
 ```bash
 systemctl --user list-timers --all           # when each next fires
-systemctl --user status quant.service        # last cycle
-systemctl --user status quant-ingest.service # last refresh
-journalctl --user -u quant.service -n 100 --no-pager
+systemctl --user status quantx.service        # last cycle
+systemctl --user status quantx-ingest.service # last refresh
+journalctl --user -u quantx.service -n 100 --no-pager
 ```
 
 ## Stop it trading
 
 ```bash
-systemctl --user stop quant.timer
+systemctl --user stop quantx.timer
 ```
 
 Stop the **timer**. Stopping only the service lets the timer restart it at the
@@ -70,9 +154,9 @@ next tick.
 ## The dashboard
 
 ```bash
-cp deploy/quant-web.service ~/.config/systemd/user/
+cp deploy/quantx-web.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now quant-web.service
+systemctl --user enable --now quantx-web.service
 ```
 
 Then <http://127.0.0.1:8000> for the server-rendered pages, or
@@ -85,7 +169,7 @@ second runtime that must be alive for the dashboard to work is a second thing
 that can be down. If `frontend/build/` is absent the server-rendered pages
 still serve the whole dashboard.
 
-It is a separate unit from `quant.service` on purpose. The dashboard is a
+It is a separate unit from `quantx.service` on purpose. The dashboard is a
 long-running reader; the cycle is a one-shot writer. Stopping, restarting or
 crashing the dashboard has no effect on trading, and it has no `ReadWritePaths`
 at all — it opens both databases `mode=ro`, and the sandbox enforces the same
@@ -110,7 +194,7 @@ uptime monitor can watch the status code without parsing the body.
 
 ## The weekly read
 
-`scripts/postmortem.py` is not a unit and deliberately not on a timer by
+`quantx postmortem` is not a unit and deliberately not on a timer by
 default. It exits non-zero when something needs attention, so if you do want it
 scheduled, a third timer running it weekly is enough — it opens both databases
 read-only and is safe to run while a cycle is in flight.

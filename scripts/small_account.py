@@ -1,8 +1,8 @@
 """Does this system still work with $200 in it?
 
-    .quant/bin/python scripts/small_account.py
-    .quant/bin/python scripts/small_account.py --save
-    .quant/bin/python scripts/small_account.py --equity 1000
+    .venv/bin/python scripts/small_account.py
+    .venv/bin/python scripts/small_account.py --save
+    .venv/bin/python scripts/small_account.py --equity 1000
 
 Every backtest in this project so far has run at $100,000 with whole-share lots
 and Interactive Brokers' commission schedule, because those are Bensdorp's
@@ -44,10 +44,10 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from quant.config import settings
-from quant.data.bulk import load_universe
-from quant.data.store import BarStore
-from quant.research.config import (
+from quantx.config import settings
+from quantx.data.bulk import load_universe
+from quantx.data.store import BarStore
+from quantx.research.config import (
     ALPACA_COMMISSION_PER_SHARE,
     ALPACA_MIN_COMMISSION,
     BENCHMARK,
@@ -58,15 +58,15 @@ from quant.research.config import (
     UNIVERSE_PATH,
     WARMUP,
 )
-from quant.research.metrics import EQUITY_PERIODS, cagr, max_drawdown, sharpe
-from quant.research.panel import Panel
-from quant.research.portfolio import PortfolioResult, run_portfolio
-from quant.research.runs import RunStore
-from quant.research.tax import assess_safe_harbour
-from quant.run_cycle import FRACTIONAL_LOT, TRADED_SYSTEM
-from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
-from quant.strategies.targets import StopPolicy
-from quant.types import Symbol, Timeframe
+from quantx.research.metrics import EQUITY_PERIODS, cagr, max_drawdown, sharpe
+from quantx.research.panel import Panel
+from quantx.research.portfolio import PortfolioResult, run_portfolio
+from quantx.research.runs import RunStore
+from quantx.research.tax import assess_safe_harbour
+from quantx.run_cycle import FRACTIONAL_LOT, TRADED_SYSTEM
+from quantx.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quantx.strategies.targets import StopPolicy
+from quantx.types import Symbol, Timeframe
 
 BUILDERS = {"1": LongTrendHighMomentum, "4": LongTrendLowVolatility}
 
@@ -150,7 +150,7 @@ def main() -> int:
         if len(frame) >= WARMUP:
             bars[symbol] = frame
     if not bars:
-        raise SystemExit("no symbols in the store — run scripts/build_universe.py first")
+        raise SystemExit("no symbols in the store — run quantx universe first")
 
     panel = Panel.from_bars(bars)
     logger.info("{}", panel)

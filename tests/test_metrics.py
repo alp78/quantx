@@ -13,9 +13,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.research.currency import to_home_currency
-from quant.research.engine import Trade
-from quant.research.metrics import (
+from quantx.research.currency import to_home_currency
+from quantx.research.engine import Trade
+from quantx.research.metrics import (
     CRYPTO_PERIODS,
     cagr,
     max_drawdown,
@@ -24,10 +24,10 @@ from quant.research.metrics import (
     win_loss_ratio,
     win_rate,
 )
-from quant.research.panel import Panel
-from quant.research.synthetic import random_walk_bars
-from quant.strategies.indicators import atr_frame
-from quant.types import Symbol
+from quantx.research.panel import Panel
+from quantx.research.synthetic import random_walk_bars
+from quantx.strategies.indicators import atr_frame
+from quantx.types import Symbol
 
 # pandas-stubs types the Timestamp constructor as possibly returning NaT.
 ENTRY = cast(pd.Timestamp, pd.Timestamp("2024-01-01", tz="UTC"))

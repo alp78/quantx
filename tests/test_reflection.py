@@ -25,16 +25,16 @@ from typing import Any
 
 import pytest
 
-from quant import config
-from quant.execution.journal import OrderJournal
-from quant.execution.state import OrderState
-from quant.ops import postmortem
-from quant.ops.metrics import CycleMetrics, ExitReasonRow, MetricsStore, ShortfallRow
-from quant.ops.postmortem import Brief, build, narrate
-from quant.ops.trades import closed_trades
-from quant.research.runs import RunStore
-from quant.research.trials import census
-from quant.types import (
+from quantx import config
+from quantx.execution.journal import OrderJournal
+from quantx.execution.state import OrderState
+from quantx.ops import postmortem
+from quantx.ops.metrics import CycleMetrics, ExitReasonRow, MetricsStore, ShortfallRow
+from quantx.ops.postmortem import Brief, build, narrate
+from quantx.ops.trades import closed_trades
+from quantx.research.runs import RunStore
+from quantx.research.trials import census
+from quantx.types import (
     ClientOrderId,
     Fill,
     Order,
@@ -43,7 +43,7 @@ from quant.types import (
     OrderType,
     Symbol,
 )
-from quant.web.metrics import MetricsView
+from quantx.web.metrics import MetricsView
 
 NOW = datetime(2026, 8, 5, tzinfo=UTC)
 
@@ -511,10 +511,10 @@ def test_the_trading_cycle_cannot_reach_the_narrator() -> None:
     be invisible: everything would still pass, and the dependency would only
     matter on the day the network was slow while an order was being sized.
     """
-    import quant.run_cycle  # noqa: PLC0415
+    import quantx.run_cycle  # noqa: PLC0415
 
     reachable: set[str] = set()
-    frontier = ["quant.run_cycle"]
+    frontier = ["quantx.run_cycle"]
     while frontier:
         name = frontier.pop()
         module = sys.modules.get(name)
@@ -522,12 +522,12 @@ def test_the_trading_cycle_cannot_reach_the_narrator() -> None:
             continue
         for value in vars(module).values():
             child = getattr(value, "__module__", None) or getattr(value, "__name__", None)
-            if isinstance(child, str) and child.startswith("quant.") and child not in reachable:
+            if isinstance(child, str) and child.startswith("quantx.") and child not in reachable:
                 reachable.add(child)
                 frontier.append(child)
 
-    assert "quant.ops.postmortem" not in reachable
-    assert not any(m.startswith("anthropic") for m in vars(quant.run_cycle))
+    assert "quantx.ops.postmortem" not in reachable
+    assert not any(m.startswith("anthropic") for m in vars(quantx.run_cycle))
 
 
 def test_narration_refuses_rather_than_guessing_when_there_is_no_key(

@@ -12,8 +12,8 @@ from decimal import Decimal
 
 import pytest
 
-from quant.execution import DuplicateOrderError, InsufficientFundsError, PaperBroker
-from quant.types import ClientOrderId, Order, OrderSide, Symbol
+from quantx.execution import DuplicateOrderError, InsufficientFundsError, PaperBroker
+from quantx.types import ClientOrderId, Order, OrderSide, Symbol
 
 SYM = Symbol("BTC/USDT")
 

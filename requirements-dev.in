@@ -9,7 +9,7 @@ pytest-cov
 hypothesis         # property-based tests — strategies/ are pure functions, ideal fit
 freezegun          # deterministic clocks in tests; guards against look-ahead bugs
 
-# Narration for scripts/postmortem.py. Dev-only on purpose: the trading box
+# Narration for quantx postmortem. Dev-only on purpose: the trading box
 # installs requirements.lock and runs one process, and no model may sit anywhere
 # near the order path. Here so that pyright actually checks the SDK call rather
 # than skipping it as an unresolved import.

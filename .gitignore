@@ -1,9 +1,9 @@
 # --- environments ----------------------------------------------------------
-.quant/
 .venv/
 venv/
-# (.quant also self-ignores via its own .gitignore, but don't rely on that —
-#  it lives inside a directory you'll delete and recreate.)
+# The environment's name before the project was called QuantX. Still ignored,
+# so a checkout that predates the rename does not offer its venv for commit.
+.quant/
 
 # --- python ----------------------------------------------------------------
 __pycache__/
@@ -31,6 +31,11 @@ data/parquet/
 *.h5
 *.csv.gz
 
+# The US universe is built from a paid vendor's symbol feed by `quantx universe`.
+# Regenerable, and theirs to distribute rather than ours. (The crypto universe
+# comes from a public exchange listing and stays in the repository.)
+data/universe/bensdorp_us.json
+
 # --- live state & secrets --------------------------------------------------
 # CRITICAL: broker credentials and order state stay out of git.
 .env
@@ -45,6 +50,11 @@ state/
 *.db
 logs/
 *.log
+
+# --- demo ----------------------------------------------------------------------
+# Built by `quantx demo --demo-dir .demo`, and rebuilt on every start. Synthetic,
+# regenerable, and never worth a commit.
+.demo/
 
 # --- notebooks -------------------------------------------------------------
 # Strip outputs before committing; outputs can leak positions and P&L.

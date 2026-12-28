@@ -12,12 +12,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.research.panel import Panel
-from quant.research.portfolio import run_portfolio
-from quant.research.synthetic import random_walk_bars
-from quant.strategies.crypto import BINANCE_TAKER_FEE, CRYPTO_LOT_SIZE, CryptoTrendLowVolatility
-from quant.strategies.indicators import index_above_sma
-from quant.types import Symbol
+from quantx.research.panel import Panel
+from quantx.research.portfolio import run_portfolio
+from quantx.research.synthetic import random_walk_bars
+from quantx.strategies.crypto import BINANCE_TAKER_FEE, CRYPTO_LOT_SIZE, CryptoTrendLowVolatility
+from quantx.strategies.indicators import index_above_sma
+from quantx.types import Symbol
 
 
 def crypto_bars(

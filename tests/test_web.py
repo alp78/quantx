@@ -21,13 +21,13 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from quant.execution.journal import OrderJournal
-from quant.execution.state import OrderState
-from quant.research.runs import RunStore
-from quant.risk.kill_switch import KillSwitch
-from quant.types import ClientOrderId, Order, OrderId, OrderSide, OrderType, Symbol
-from quant.web.app import create_app
-from quant.web.queries import STALE_AFTER, JournalView
+from quantx.execution.journal import OrderJournal
+from quantx.execution.state import OrderState
+from quantx.research.runs import RunStore
+from quantx.risk.kill_switch import KillSwitch
+from quantx.types import ClientOrderId, Order, OrderId, OrderSide, OrderType, Symbol
+from quantx.web.app import create_app
+from quantx.web.queries import STALE_AFTER, JournalView
 
 NOW = datetime(2026, 7, 30, tzinfo=UTC)
 SWITCH = KillSwitch.from_max_drawdown(0.10)

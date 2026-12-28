@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.web.chart import (
+from quantx.web.chart import (
     PALETTE,
     POLE_HIGH,
     POLE_LOW,

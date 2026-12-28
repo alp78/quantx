@@ -15,13 +15,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.research.panel import Panel
-from quant.research.portfolio import run_portfolio
-from quant.research.synthetic import random_walk_bars
-from quant.risk.sizing import atr as atr_single
-from quant.strategies.bensdorp import LongTrendHighMomentum, atr_frame, rsi_frame
-from quant.strategies.targets import CASH_BUFFER
-from quant.types import Symbol
+from quantx.research.panel import Panel
+from quantx.research.portfolio import run_portfolio
+from quantx.research.synthetic import random_walk_bars
+from quantx.risk.sizing import atr as atr_single
+from quantx.strategies.bensdorp import LongTrendHighMomentum, atr_frame, rsi_frame
+from quantx.strategies.targets import CASH_BUFFER
+from quantx.types import Symbol
 
 PRICE_COLUMNS = ("open", "high", "low", "close")
 

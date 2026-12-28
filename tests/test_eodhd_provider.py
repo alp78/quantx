@@ -13,10 +13,10 @@ import httpx
 import pandas as pd
 import pytest
 
-from quant.data.eodhd_provider import DEMO_SYMBOLS, EODHDError, EODHDProvider
-from quant.data.provider import DataProvider
-from quant.data.quality import check_result
-from quant.types import Symbol, Timeframe
+from quantx.data.eodhd_provider import DEMO_SYMBOLS, EODHDError, EODHDProvider
+from quantx.data.provider import DataProvider
+from quantx.data.quality import check_result
+from quantx.types import Symbol, Timeframe
 
 SYM = Symbol("AAPL.US")
 SINCE = datetime(2024, 1, 1, tzinfo=UTC)
@@ -309,7 +309,7 @@ def test_an_http_error_never_carries_the_token():
 
     ``raise_for_status`` renders the full request URL in the exception message
     and the token is a query parameter. ``bulk.download_universe`` formats that
-    message into ``result.failed[symbol]``, and ``scripts/build_universe.py``
+    message into ``result.failed[symbol]``, and ``quantx universe``
     writes it out with ``logger.warning``. Across 22,816 symbols a 404 on a
     delisted ticker is a certainty, not a risk — so the key would have reached
     the log, journalctl and the terminal scrollback on an ordinary run.

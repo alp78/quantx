@@ -15,10 +15,10 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from quant.research.engine import Trade
-from quant.research.metrics import PerformanceSummary
-from quant.research.portfolio import PortfolioTrade
-from quant.research.runs import (
+from quantx.research.engine import Trade
+from quantx.research.metrics import PerformanceSummary
+from quantx.research.portfolio import PortfolioTrade
+from quantx.research.runs import (
     UNKNOWN_COMMIT,
     Provenance,
     RunRecord,
@@ -28,7 +28,7 @@ from quant.research.runs import (
     run_id_for,
     trades_frame,
 )
-from quant.types import Symbol
+from quantx.types import Symbol
 
 CLEAN = Provenance(commit="a" * 40, dirty=False)
 DIRTY = Provenance(commit="a" * 40, dirty=True)
@@ -44,7 +44,9 @@ def fixed_provenance(monkeypatch: pytest.MonkeyPatch):
     """Pin provenance so tests do not depend on the working tree's state."""
 
     def pin(provenance: Provenance) -> None:
-        monkeypatch.setattr("quant.research.runs.capture_provenance", lambda _repo=None: provenance)
+        monkeypatch.setattr(
+            "quantx.research.runs.capture_provenance", lambda _repo=None: provenance
+        )
 
     return pin
 

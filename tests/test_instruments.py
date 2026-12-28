@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from quant.data.instruments import common_stock_only, is_common_stock
-from quant.types import Symbol
+from quantx.data.instruments import common_stock_only, is_common_stock
+from quantx.types import Symbol
 
 
 @pytest.mark.parametrize(

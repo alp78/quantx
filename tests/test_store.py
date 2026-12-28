@@ -13,9 +13,9 @@ from datetime import UTC, datetime, timedelta
 import pandas as pd
 import pytest
 
-from quant.data import BarStore
-from quant.data.store import STORED_COLUMNS
-from quant.types import TIMESTAMP_INDEX, Timeframe
+from quantx.data import BarStore
+from quantx.data.store import STORED_COLUMNS
+from quantx.types import TIMESTAMP_INDEX, Timeframe
 from tests.conftest import PROVIDER, SYMBOL, make_bars
 
 TF = Timeframe.D1
@@ -159,7 +159,7 @@ def test_a_crashed_write_leaves_the_previous_file_intact(tmp_path, monkeypatch):
     def explode(*args, **kwargs):
         raise OSError("no space left on device")
 
-    monkeypatch.setattr("quant.data.store.pq.write_table", explode)
+    monkeypatch.setattr("quantx.data.store.pq.write_table", explode)
     with pytest.raises(OSError, match="no space"):
         store.upsert(PROVIDER, SYMBOL, Timeframe.D1, make_bars(80, seed=1))
 

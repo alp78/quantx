@@ -3,16 +3,84 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "quant"
-version = "0.1.0"
-description = "Automated trading system"
+# `quantx` on PyPI belongs to an unrelated project, so the distribution takes a
+# name that is free there. The command and the import are still `quantx`.
+name = "quantx-trader"
+dynamic = ["version"]
+description = "A small automated trend-following system for US stocks, with a dashboard that shows its reasoning"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "PERINGER" }]
+keywords = ["trading", "trend-following", "backtesting", "quant", "alpaca", "dashboard"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
 requires-python = ">=3.13"
-# Dependencies are managed in requirements.in / requirements.lock, not here.
-# This project is deployed by syncing the lockfile, never by resolving from
-# loose ranges — a live system should install the exact set that was tested.
+# What the package imports, and nothing else — so installing QuantX installs a
+# trading system rather than a research lab. Lower bounds are the versions the
+# test suite runs against; nothing older has been tried.
+#
+# This is for installing QuantX. It is not how a live box is built: a box syncs
+# requirements.lock, the exact set that was tested, and never resolves from
+# ranges. The research scripts need the wider environment in requirements.in.
+dependencies = [
+    "alpaca-py>=0.43",
+    "ccxt>=4.5",
+    "fastapi>=0.141",
+    "httpx>=0.28",
+    "jinja2>=3.1",
+    "loguru>=0.7",
+    "numpy>=2.4",
+    "pandas>=3.0",
+    "pyarrow>=25",
+    "pydantic>=2.13",
+    "pydantic-settings>=2.14",
+    "scipy>=1.18",
+    "uvicorn>=0.52",
+]
+
+[project.optional-dependencies]
+# Prose over findings the weekly post-mortem has already computed. Optional in
+# every sense: no code path in the trading cycle imports it.
+narrate = ["anthropic>=2.25"]
+
+[project.scripts]
+quantx = "quantx.cli:main"
+# The same command under the distribution's name, so `uvx quantx-trader demo`
+# works without `--from`.
+quantx-trader = "quantx.cli:main"
+
+[project.urls]
+Homepage = "https://peringer.ch"
+Repository = "https://github.com/alp78/quantx"
+Issues = "https://github.com/alp78/quantx/issues"
+
+[tool.hatch.version]
+path = "src/quantx/__init__.py"
+
+# Carries the compiled dashboard and the .env template into the wheel.
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/hatch_build.py",
+    "/.env.example",
+    "/README.md",
+    "/LICENSE",
+    "/NOTICE",
+    "/requirements.lock",
+]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/quant"]
+packages = ["src/quantx"]
 
 # ---------------------------------------------------------------------------
 # ruff
@@ -61,14 +129,14 @@ ignore = [
 include = ["src", "tests"]
 pythonVersion = "3.13"
 venvPath = "."
-venv = ".quant"
+venv = ".venv"
 typeCheckingMode = "standard"
 reportMissingTypeStubs = "none"
 
 # Standing rule 1: strategies/ and risk/ are pure, fully typed, strictly checked.
 strict = [
-    "src/quant/strategies",
-    "src/quant/risk",
+    "src/quantx/strategies",
+    "src/quantx/risk",
 ]
 
 # ---------------------------------------------------------------------------
@@ -78,7 +146,7 @@ strict = [
 testpaths = ["tests"]
 addopts = "-q --strict-markers --strict-config -p no:logging"
 filterwarnings = [
-    "error::DeprecationWarning:quant.*",
+    "error::DeprecationWarning:quantx.*",
 ]
 markers = [
     "network: test requires live network access (deselect with '-m \"not network\"')",

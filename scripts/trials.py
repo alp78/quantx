@@ -1,8 +1,8 @@
 """How many times did we look, and does the best result survive it?
 
-    .quant/bin/python scripts/trials.py
-    .quant/bin/python scripts/trials.py --system 4 --years 24
-    .quant/bin/python scripts/trials.py --kind '' --statistic cagr
+    .venv/bin/python scripts/trials.py
+    .venv/bin/python scripts/trials.py --system 4 --years 24
+    .venv/bin/python scripts/trials.py --kind '' --statistic cagr
 
 Every backtest is a draw. Keep the best of N draws and the winner is flattered
 by exactly the amount that N is large — that is selection, not edge, and it is
@@ -10,7 +10,7 @@ invisible from inside the result. ``deflated_sharpe`` corrects for it, but only
 if it is told the true N, and the true N is the one number a researcher is
 structurally unable to recall.
 
-:mod:`quant.research.trials` counts it off disk instead, out of the run store
+:mod:`quantx.research.trials` counts it off disk instead, out of the run store
 that ``RunStore.save`` has been filling all along. Read the module docstring for
 what counts as a trial and — importantly — what this still cannot see.
 
@@ -25,10 +25,10 @@ from __future__ import annotations
 import argparse
 import sys
 
-from quant.config import settings
-from quant.research.metrics import EQUITY_PERIODS
-from quant.research.runs import RunStore
-from quant.research.trials import DEFAULT_STATISTIC, census
+from quantx.config import settings
+from quantx.research.metrics import EQUITY_PERIODS
+from quantx.research.runs import RunStore
+from quantx.research.trials import DEFAULT_STATISTIC, census
 
 #: Below this, the result is not distinguishable from selection. López de Prado's
 #: conventional threshold, and deliberately not softened.
@@ -83,7 +83,7 @@ def main() -> int:
         )
         return 0
 
-    print(f"\n  Trials counted from {store.root}  (a floor — see quant.research.trials)\n")
+    print(f"\n  Trials counted from {store.root}  (a floor — see quantx.research.trials)\n")
     for trial in found.trials:
         flag = "" if trial.reproducible else "  [dirty tree — not reproducible]"
         print(f"    {trial.score:>7.4f}  {trial.commit[:8]}  {trial.label}{flag}")

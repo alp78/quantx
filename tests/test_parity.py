@@ -2,7 +2,7 @@
 
 This is the month-4 phase gate — *does live signal generation match a backtest
 replay of the same day?* — and it is the reason
-:mod:`quant.strategies.targets` exists.
+:mod:`quantx.strategies.targets` exists.
 
 The test drives the **real live path**: :class:`SystemPlanner` produces targets,
 :class:`TradingCycle` journals and submits them, :class:`PaperBroker` fills them,
@@ -38,16 +38,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.execution.cycle import TradingCycle
-from quant.execution.journal import OrderJournal
-from quant.execution.paper import PaperBroker
-from quant.execution.plan import SystemPlanner, quotes_at, rules_for
-from quant.execution.state import OrderState
-from quant.research.panel import Panel
-from quant.research.portfolio import run_portfolio
-from quant.research.synthetic import random_walk_bars
-from quant.risk.kill_switch import KillSwitch
-from quant.run_cycle import (
+from quantx.execution.cycle import TradingCycle
+from quantx.execution.journal import OrderJournal
+from quantx.execution.paper import PaperBroker
+from quantx.execution.plan import SystemPlanner, quotes_at, rules_for
+from quantx.execution.state import OrderState
+from quantx.research.panel import Panel
+from quantx.research.portfolio import run_portfolio
+from quantx.research.synthetic import random_walk_bars
+from quantx.risk.kill_switch import KillSwitch
+from quantx.run_cycle import (
     LIVE_HISTORY_YEARS,
     TRADED_SYSTEM,
     build_parser,
@@ -57,10 +57,10 @@ from quant.run_cycle import (
     reconcile_stop_state,
     save_stop_state,
 )
-from quant.run_cycle import WARMUP as WARMUP_LIVE
-from quant.strategies.bensdorp import LongTrendLowVolatility, atr_frame
-from quant.strategies.targets import PositionState, StopPolicy
-from quant.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Symbol
+from quantx.run_cycle import WARMUP as WARMUP_LIVE
+from quantx.strategies.bensdorp import LongTrendLowVolatility, atr_frame
+from quantx.strategies.targets import PositionState, StopPolicy
+from quantx.types import ClientOrderId, Fill, Order, OrderId, OrderSide, Symbol
 
 WARMUP = 60
 INITIAL_CASH = 100_000.0
@@ -229,7 +229,7 @@ def test_live_replay_reproduces_the_backtest(panel: Panel, tmp_path: Path):
         "the live path and the backtest disagree.\n"
         f"  backtest: {expected}\n"
         f"  live:     {actual}\n"
-        "Both call quant.strategies.targets, so a divergence means one of them "
+        "Both call quantx.strategies.targets, so a divergence means one of them "
         "grew logic of its own."
     )
 
@@ -452,7 +452,7 @@ def test_strategy_and_targets_are_alternatives(tmp_path: Path):
 def test_neither_strategy_nor_targets_refuses_to_run(tmp_path: Path):
     """The defect this pins: no targets means sell everything.
 
-    ``deploy/quant.service`` invoked the entry point with no arguments, which
+    ``deploy/quantx.service`` invoked the entry point with no arguments, which
     produced an empty target book — and ``target_to_orders`` turns an empty
     book into a SELL for every position held. The deployed timer would have
     liquidated the account on every tick, silently and successfully.

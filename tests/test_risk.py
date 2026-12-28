@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from quant.risk import (
+from quantx.risk import (
     KillSwitch,
     TradingState,
     atr,

@@ -18,10 +18,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.research.engine import run_backtest
-from quant.research.metrics import summarise
-from quant.research.synthetic import mean_reverting_bars, random_walk_bars
-from quant.strategies.signals import sma_crossover, zscore_reversion
+from quantx.research.engine import run_backtest
+from quantx.research.metrics import summarise
+from quantx.research.synthetic import mean_reverting_bars, random_walk_bars
+from quantx.strategies.signals import sma_crossover, zscore_reversion
 
 
 def _weights(bars: pd.DataFrame, spec: list[tuple[int, int, float]]) -> pd.Series:

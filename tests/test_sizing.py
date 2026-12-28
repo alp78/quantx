@@ -15,19 +15,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from quant.execution.cycle import target_to_orders
-from quant.execution.plan import Plan, rules_for
-from quant.risk.kill_switch import KillSwitch
-from quant.run_cycle import (
+from quantx.execution.cycle import target_to_orders
+from quantx.execution.plan import Plan, rules_for
+from quantx.risk.kill_switch import KillSwitch
+from quantx.run_cycle import (
     FRACTIONAL_LOT,
     FRACTIONAL_LOT_DECIMAL,
     check_decisions_survive,
     scale_opening_targets,
     venue_lot_size,
 )
-from quant.strategies.bensdorp import LongTrendLowVolatility
-from quant.strategies.targets import Entry, Quote, plan_entries, plan_entries_with_funnel
-from quant.types import Symbol
+from quantx.strategies.bensdorp import LongTrendLowVolatility
+from quantx.strategies.targets import Entry, Quote, plan_entries, plan_entries_with_funnel
+from quantx.types import Symbol
 
 A = Symbol("AAA.US")
 B = Symbol("BBB.US")

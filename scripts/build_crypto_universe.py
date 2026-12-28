@@ -1,6 +1,6 @@
 """Build the crypto universe and download it.
 
-    .quant/bin/python scripts/build_crypto_universe.py
+    .venv/bin/python scripts/build_crypto_universe.py
 
 **This universe is not survivorship-free, and cannot be made so from a free
 source.** ccxt lists what an exchange trades *today*. Every pair Binance has
@@ -30,11 +30,11 @@ from pathlib import Path
 
 from loguru import logger
 
-from quant.config import settings
-from quant.data.bulk import download_universe, save_universe
-from quant.data.ccxt_provider import CCXTProvider
-from quant.data.store import BarStore
-from quant.types import Symbol, Timeframe
+from quantx.config import settings
+from quantx.data.bulk import download_universe, save_universe
+from quantx.data.ccxt_provider import CCXTProvider
+from quantx.data.store import BarStore
+from quantx.types import Symbol, Timeframe
 
 EXCHANGE = "binance"
 QUOTE = "USDT"

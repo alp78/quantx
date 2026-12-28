@@ -1,0 +1,36 @@
+[Unit]
+Description=quant dashboard (read-only, localhost)
+Documentation=file://%h/quantx/docs/RUNBOOK.md
+# Unlike quantx.service this is a long-running process, but it is not part of
+# the trading path: it reads the journal and nothing else. It may start before
+# the network is up and it may be restarted at any time without consequence.
+
+[Service]
+Type=simple
+WorkingDirectory=%h/quantx
+ExecStart=%h/quantx/.venv/bin/quantx web --host 127.0.0.1 --port 8000
+
+# Safe to restart freely — there is no state in this process and no order it
+# could be halfway through. The contrast with quantx.service (Restart=no) is the
+# point: restarting a reader cannot do damage, restarting a writer can.
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=quantx-web
+
+ProtectSystem=strict
+ProtectHome=read-only
+# No ReadWritePaths at all. The dashboard opens the journal with mode=ro, and
+# this makes that a property of the sandbox as well as of the code: even a bug
+# that tried to open the database for writing could not.
+PrivateTmp=true
+NoNewPrivileges=true
+# It only ever talks to a loopback socket.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressAllow=localhost
+IPAddressDeny=any
+
+[Install]
+WantedBy=default.target

@@ -25,19 +25,19 @@ from typing import Any
 
 import pytest
 
-from quant.execution.alpaca import (
+from quantx.execution.alpaca import (
     MAX_FRACTIONAL_DECIMALS,
     AlpacaBroker,
     from_venue_symbol,
     to_venue_symbol,
 )
-from quant.execution.broker import (
+from quantx.execution.broker import (
     Broker,
     DuplicateOrderError,
     InsufficientFundsError,
     OrderRejectedError,
 )
-from quant.types import ClientOrderId, Order, OrderSide, OrderType, Symbol
+from quantx.types import ClientOrderId, Order, OrderSide, OrderType, Symbol
 
 EPOCH = datetime(2026, 1, 2, tzinfo=UTC)
 

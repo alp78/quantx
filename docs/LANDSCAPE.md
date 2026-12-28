@@ -108,7 +108,7 @@ reconstructor; PBO is the IS/OOS rank-pair logic over the same fold set. The
 existing `deflated_sharpe` gets a genuinely estimated `trial_sharpe_variance`
 across paths instead of across a single sweep.
 
-**Half built** as `quant.research.trials` and `scripts/trials.py`. The variance
+**Half built** as `quantx.research.trials` and `scripts/trials.py`. The variance
 is now measured rather than defaulted, and — the part that mattered more —
 `n_trials` is counted off disk instead of being supplied from memory. `RunStore`
 had been recording every experiment under a digest of its parameters, and
@@ -397,7 +397,7 @@ Nothing in the surveyed landscape does this — it is specific to this
 jurisdiction and this operator, and it is probably the highest usability return
 in this document.
 
-**Built** as `quant.research.tax`, and it found something immediately. Both
+**Built** as `quantx.research.tax`, and it found something immediately. Both
 systems are **far outside** the safe harbour, and not marginally:
 
 | | System 1 | System 4 | limit |
@@ -445,7 +445,7 @@ one `systemd` oneshot timer firing once a day it is a second system to operate,
 with its own failure modes, monitoring a system that runs for seconds.
 
 The correct retail answer is what already exists — Telegram digest plus
-`status.py` — with two cheap additions:
+`quantx status` — with two cheap additions:
 
 1. Write each cycle's digest to `state/reports/YYYY-MM-DD.md` as a durable audit
    trail independent of the log.
@@ -564,10 +564,10 @@ Ordered by expected value, not by effort.
 
 | | Where |
 |---|---|
-| MCPT over the whole pipeline (§3.2) | `quant.research.permutation`, `scripts/permutation_test.py` |
+| MCPT over the whole pipeline (§3.2) | `quantx.research.permutation`, `scripts/permutation_test.py` |
 | S1/S4 correlation (§5.4) | `scripts/correlation.py` — answer: **distinct**, prediction was wrong |
-| Turnover and holding-period measurement (§7.1) | `quant.research.tax` — answer: **both outside the safe harbour** |
-| Strategy→targets bridge (§4) | `quant.strategies.targets`, `quant.execution.plan` |
+| Turnover and holding-period measurement (§7.1) | `quantx.research.tax` — answer: **both outside the safe harbour** |
+| Strategy→targets bridge (§4) | `quantx.strategies.targets`, `quantx.execution.plan` |
 | Replay gate (§4) | `tests/test_parity.py` — caught a real divergence on its first run |
 | Persist trailing-stop state (§4) | `OrderJournal.save_positions` / `.positions` |
 

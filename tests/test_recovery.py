@@ -31,11 +31,11 @@ from pathlib import Path
 
 import pytest
 
-from quant.execution.ids import client_order_id
-from quant.execution.journal import OrderJournal
-from quant.execution.paper import PaperBroker
-from quant.execution.state import OrderState
-from quant.types import OrderSide, Symbol
+from quantx.execution.ids import client_order_id
+from quantx.execution.journal import OrderJournal
+from quantx.execution.paper import PaperBroker
+from quantx.execution.state import OrderState
+from quantx.types import OrderSide, Symbol
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 CYCLE = "20260731"
@@ -47,11 +47,11 @@ import os, signal, sys
 from decimal import Decimal
 from pathlib import Path
 
-from quant.execution.cycle import TradingCycle
-from quant.execution.journal import OrderJournal
-from quant.execution.paper import PaperBroker
-from quant.risk.kill_switch import KillSwitch
-from quant.types import Symbol
+from quantx.execution.cycle import TradingCycle
+from quantx.execution.journal import OrderJournal
+from quantx.execution.paper import PaperBroker
+from quantx.risk.kill_switch import KillSwitch
+from quantx.types import Symbol
 
 state = Path(sys.argv[1])
 mode = sys.argv[2]

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}QuantX{% endblock %}</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0B0C10">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22 role=%22img%22 aria-label=%22QuantX%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%230B0C10%22/%3E%3Cg transform=%22translate(9.6 9.6) scale(0.7)%22%3E%3Cmask id=%22qk%22 maskUnits=%22userSpaceOnUse%22 x=%220%22 y=%220%22 width=%2264%22 height=%2264%22%3E%3Crect width=%2264%22 height=%2264%22 fill=%22%23fff%22/%3E%3Cpath d=%22M33 51H45V39H59%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%2215.5%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/mask%3E%3Ccircle cx=%2228%22 cy=%2232%22 r=%2219%22 fill=%22none%22 stroke=%22%23F2F3F7%22 stroke-width=%229%22 mask=%22url(%23qk)%22/%3E%3Cpath d=%22M33 51H45V39H57%22 fill=%22none%22 stroke=%22%238F7BFF%22 stroke-width=%228%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/g%3E%3C/svg%3E">
+  <style>
+    /* The same tokens as the SvelteKit app (frontend/src/lib/styles), restated
+       rather than imported: these pages have to render on a clone that has
+       never run a build, so they may not depend on one. System fonts for the
+       same reason. Dark only — this is the fallback, not the showcase. */
+    :root {
+      color-scheme: dark;
+      --bg: #0B0C10; --panel: #12141A; --raised: #191C24;
+      --line: #262A35; --line-soft: #1B1E26;
+      --text: #ECEEF2; --soft: #A9B0BD; --dim: #8E97A6;
+      --ok: #10B981; --warn: #F5A524; --bad: #F0596A;
+      --accent: #8F7BFF; --link: #A99AFF;
+      --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased;
+    }
+    header {
+      position: sticky; top: 0; z-index: 5; border-bottom: 1px solid var(--line-soft);
+      background: rgba(11, 12, 16, .88); backdrop-filter: blur(10px); padding: 0 1.5rem;
+    }
+    nav { display: flex; gap: .25rem; align-items: center; min-height: 3.75rem; flex-wrap: wrap; }
+    nav .brand {
+      display: flex; align-items: center; gap: .6rem; margin-right: 1.25rem;
+      color: var(--text); font-size: 1.15rem; font-weight: 600; letter-spacing: -.03em;
+    }
+    nav a { color: var(--soft); text-decoration: none; padding: .35rem .7rem; border-radius: 8px;
+            font-weight: 500; }
+    nav a:hover { color: var(--text); background: var(--raised); }
+    nav a.on { color: var(--text); background: rgba(143, 123, 255, .13); }
+    nav .right { margin-left: auto; display: flex; align-items: center; gap: .75rem; }
+    .pill { display: inline-flex; align-items: center; gap: .4rem; padding: .15rem .7rem;
+            border-radius: 999px; font-size: .86rem; font-weight: 500; }
+    .pill::before { content: ""; width: .4rem; height: .4rem; border-radius: 50%; background: currentColor; }
+    .pill.ok { background: rgba(16, 185, 129, .12); }
+    .pill.bad { background: rgba(240, 89, 106, .12); }
+    main { padding: 1.75rem 1.5rem 3rem; max-width: 1180px; margin: 0 auto; }
+    h1 { font-size: 1.3rem; font-weight: 600; letter-spacing: -.02em; margin: 0 0 1.1rem; }
+    h2 { font-size: 1rem; font-weight: 600; margin: 2.25rem 0 .75rem; color: var(--text); }
+    p { max-width: 78ch; }
+    table { width: 100%; border-collapse: collapse; font-size: .93rem; }
+    th, td { text-align: left; padding: .6rem 1rem .6rem 0; border-bottom: 1px solid var(--line-soft); }
+    th { color: var(--dim); font-weight: 500; font-size: .86rem; border-bottom-color: var(--line); }
+    td { color: var(--soft); }
+    td:first-child { color: var(--text); font-weight: 500; }
+    tbody tr:hover td, tr:hover td { background: rgba(255, 255, 255, .02); }
+    td.num, th.num { text-align: right; padding-right: 1.5rem; }
+    .banner { padding: .8rem 1.1rem; border-radius: 12px; margin-bottom: 1.5rem; }
+    .banner.ok { background: rgba(16, 185, 129, .10); border: 1px solid rgba(16, 185, 129, .45); }
+    .banner.bad { background: rgba(240, 89, 106, .10); border: 1px solid rgba(240, 89, 106, .55); }
+    .banner ul { margin: .5rem 0 0; padding-left: 1.25rem; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem;
+             margin-bottom: 1.5rem; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+            padding: 1rem 1.15rem; min-width: 0; }
+    .card .label { color: var(--dim); font-size: .86rem; font-weight: 500; }
+    .card .value { font-size: 1.55rem; font-weight: 600; letter-spacing: -.02em; margin-top: .25rem;
+                   line-height: 1.2; }
+    .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+    .dim { color: var(--dim); }
+    .empty { color: var(--dim); padding: 1rem 0; }
+    a { color: var(--link); }
+    code { color: var(--soft); font-family: var(--mono); font-size: .92em; }
+    .chart { background: var(--panel); border: 1px solid var(--line);
+             border-radius: 14px; padding: .75rem; margin: 0 0 1rem; }
+    .chart svg { max-width: 100%; height: auto; }
+    .legend { display: flex; gap: 1.25rem; flex-wrap: wrap; padding: .35rem .5rem 0;
+              font-size: .86rem; color: var(--dim); }
+    .legend i { display: inline-block; width: .7rem; height: .7rem;
+                border-radius: 3px; margin-right: .4rem; }
+    .up { color: var(--ok); } .down { color: var(--bad); }
+    button { font: inherit; background: var(--panel); color: var(--text);
+             border: 1px solid var(--line); border-radius: 8px;
+             padding: .4rem .95rem; cursor: pointer; }
+    button:hover { border-color: var(--dim); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    /* Numbers in a column have to line up to be scannable; a standalone value
+       does not, because tabular figures make one look loose at size. */
+    td.num, th.num { font-variant-numeric: tabular-nums; }
+    th[aria-sort] { cursor: pointer; user-select: none; white-space: nowrap; }
+    th[aria-sort]:hover { color: var(--text); }
+    th[aria-sort]::after { content: "\2003"; color: var(--line); }
+    th[aria-sort="ascending"]::after { content: " \2191"; color: var(--accent); }
+    th[aria-sort="descending"]::after { content: " \2193"; color: var(--accent); }
+    @media (max-width: 720px) {
+      header { padding: 0 1rem; } main { padding: 1.25rem 1rem 2.5rem; }
+      nav .right { margin-left: 0; width: 100%; padding-bottom: .6rem; }
+      main > table, main > .chart { display: block; overflow-x: auto; }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <nav>
+    <a href="/" class="brand" aria-label="QuantX">
+      <svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true">
+        <mask id="qk" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="#fff"/>
+          <path d="M33 51H45V39H59" fill="none" stroke="#000" stroke-width="15.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </mask>
+        <circle cx="28" cy="32" r="19" fill="none" stroke="currentColor" stroke-width="9" mask="url(#qk)"/>
+        <path d="M33 51H45V39H57" fill="none" stroke="#8F7BFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>Quant<span style="color: var(--accent)">X</span></span>
+    </a>
+    <a href="/" class="{{ 'on' if page == 'today' }}">Today</a>
+    <a href="/book" class="{{ 'on' if page == 'book' }}">Book</a>
+    <a href="/metrics" class="{{ 'on' if page == 'metrics' }}">Metrics</a>
+    <a href="/trades" class="{{ 'on' if page == 'trades' }}">Trades</a>
+    <a href="/execution" class="{{ 'on' if page == 'execution' }}">Execution</a>
+    <a href="/funnel" class="{{ 'on' if page == 'funnel' }}">Funnel</a>
+    <a href="/cycles" class="{{ 'on' if page == 'cycles' }}">Cycles</a>
+    <a href="/runs" class="{{ 'on' if page == 'runs' }}">Research</a>
+    <span class="right">
+      <span class="pill {{ 'ok' if health.ok else 'bad' }}">
+        {{ 'All clear' if health.ok else 'Needs attention' }}
+      </span>
+      {% if spa_mounted %}<a href="/app" class="on">Open the app &rarr;</a>{% endif %}
+    </span>
+  </nav>
+</header>
+<main>
+  {% block body %}{% endblock %}
+</main>
+<script>
+// Click a column heading to sort. Applies to every table on the site, so a
+// table gains sorting by existing rather than by opting in.
+//
+// Values are read from the rendered text and parsed leniently — money with
+// thousands separators, percentages, signed basis points, ISO dates and bare
+// numbers all become comparable numbers; anything else falls back to a
+// locale-aware string compare. A cell can override the parse with data-sort,
+// which is what the date columns use so "3 Aug" never sorts before "10 Jul".
+(function () {
+  function parse(cell) {
+    var explicit = cell.getAttribute("data-sort");
+    if (explicit !== null) {
+      var asNumber = Number(explicit);
+      return Number.isNaN(asNumber) ? explicit : asNumber;
+    }
+    var text = cell.textContent.trim();
+    if (text === "" || text === "—") { return null; }   // em dash = no value
+    var cleaned = text.replace(/[,\s]/g, "").replace(/[%$]|bps|d$/gi, "");
+    var value = Number(cleaned);
+    return Number.isNaN(value) ? text.toLowerCase() : value;
+  }
+
+  function compare(a, b) {
+    if (typeof a === "number" && typeof b === "number") { return a - b; }
+    return String(a).localeCompare(String(b));
+  }
+
+  // Blanks sink in BOTH directions: a missing value is not "smallest", it is
+  // absent, and the biggest-first view must not open with a screen of dashes.
+  // Handled here rather than inside compare() — negating a comparator that
+  // already ranked blanks last flips them to first, which is what the first
+  // version of this did.
+  function ranked(a, b, descending) {
+    if (a === null || b === null) {
+      if (a === null && b === null) { return 0; }
+      return a === null ? 1 : -1;
+    }
+    return descending ? -compare(a, b) : compare(a, b);
+  }
+
+  document.querySelectorAll("table").forEach(function (table) {
+    var head = table.tHead ? table.tHead.rows[0] : table.rows[0];
+    if (!head || table.rows.length < 3) { return; }   // nothing worth sorting
+    var body = table.tBodies[0] || table;
+
+    Array.prototype.forEach.call(head.cells, function (th, column) {
+      th.setAttribute("aria-sort", "none");
+      th.tabIndex = 0;
+
+      function sort() {
+        var descending = th.getAttribute("aria-sort") !== "descending";
+        Array.prototype.forEach.call(head.cells, function (other) {
+          other.setAttribute("aria-sort", "none");
+        });
+        th.setAttribute("aria-sort", descending ? "descending" : "ascending");
+
+        var rows = Array.prototype.slice.call(body.rows).filter(function (r) {
+          return r !== head && r.cells.length > column;
+        });
+        rows.sort(function (x, y) {
+          return ranked(parse(x.cells[column]), parse(y.cells[column]), descending);
+        });
+        rows.forEach(function (row) { body.appendChild(row); });
+      }
+
+      th.addEventListener("click", sort);
+      th.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); sort(); }
+      });
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,14 +1,14 @@
 """Is there anything here at all?
 
-    .quant/bin/python scripts/permutation_test.py --symbols 400 --permutations 100
-    .quant/bin/python scripts/permutation_test.py --system 4 --statistic sharpe
+    .venv/bin/python scripts/permutation_test.py --symbols 400 --permutations 100
+    .venv/bin/python scripts/permutation_test.py --system 4 --statistic sharpe
 
 Runs the whole pipeline on the real panel, then on panels whose returns have
 been shuffled — same distributions, same listing windows, same cross-sectional
 co-movement, no trend. If the real result is not clearly outside that
 distribution, the system has not demonstrated an edge.
 
-See :mod:`quant.research.permutation` for what the null preserves and destroys,
+See :mod:`quantx.research.permutation` for what the null preserves and destroys,
 and why permuting every symbol on one shared calendar is the correct null for a
 cross-sectional trend system.
 
@@ -34,24 +34,24 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from quant.config import settings
-from quant.data.bulk import load_universe
-from quant.data.store import BarStore
-from quant.research.config import (
+from quantx.config import settings
+from quantx.data.bulk import load_universe
+from quantx.data.store import BarStore
+from quantx.research.config import (
     BENCHMARK,
     INITIAL_EQUITY,
     RESEARCH_END,
     UNIVERSE_PATH,
     WARMUP,
 )
-from quant.research.metrics import EQUITY_PERIODS, cagr, sharpe
-from quant.research.panel import Panel
-from quant.research.permutation import PermutationResult, panel_permutation_test
-from quant.research.portfolio import run_portfolio
-from quant.research.runs import RunStore
-from quant.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
-from quant.strategies.targets import StopPolicy
-from quant.types import Symbol, Timeframe
+from quantx.research.metrics import EQUITY_PERIODS, cagr, sharpe
+from quantx.research.panel import Panel
+from quantx.research.permutation import PermutationResult, panel_permutation_test
+from quantx.research.portfolio import run_portfolio
+from quantx.research.runs import RunStore
+from quantx.strategies.bensdorp import LongTrendHighMomentum, LongTrendLowVolatility
+from quantx.strategies.targets import StopPolicy
+from quantx.types import Symbol, Timeframe
 
 BUILDERS = {"1": LongTrendHighMomentum, "4": LongTrendLowVolatility}
 
@@ -102,7 +102,7 @@ def main() -> int:
 
     store = BarStore(settings.parquet_dir)
     if not UNIVERSE_PATH.exists():
-        logger.error("universe not built — run scripts/build_universe.py")
+        logger.error("universe not built — run quantx universe")
         return 1
 
     universe = load_universe(UNIVERSE_PATH)
@@ -118,7 +118,7 @@ def main() -> int:
         if len(frame) >= 250:
             bars[symbol] = frame
     if not bars:
-        raise SystemExit("no symbols in the store — run scripts/build_universe.py first")
+        raise SystemExit("no symbols in the store — run quantx universe first")
 
     panel = Panel.from_bars(bars)
     logger.info("{}", panel)

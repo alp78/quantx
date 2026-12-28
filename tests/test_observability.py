@@ -20,10 +20,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from quant.data.store import BarStore
-from quant.execution.journal import OrderJournal
-from quant.execution.state import OrderState
-from quant.ops.metrics import (
+from quantx.data.store import BarStore
+from quantx.execution.journal import OrderJournal
+from quantx.execution.state import OrderState
+from quantx.ops.metrics import (
     CycleMetrics,
     MetricsStore,
     PositionMetric,
@@ -31,10 +31,10 @@ from quant.ops.metrics import (
     positions_from_state,
     record,
 )
-from quant.ops.trades import closed_trades
-from quant.risk.kill_switch import KillSwitch
-from quant.strategies.targets import EntryFunnel, PositionState
-from quant.types import (
+from quantx.ops.trades import closed_trades
+from quantx.risk.kill_switch import KillSwitch
+from quantx.strategies.targets import EntryFunnel, PositionState
+from quantx.types import (
     ClientOrderId,
     Fill,
     Order,
@@ -44,9 +44,9 @@ from quant.types import (
     Symbol,
     Timeframe,
 )
-from quant.web.app import SPA_BUILD, create_app, mount_spa
-from quant.web.instrument import InstrumentReader
-from quant.web.metrics import MetricsView
+from quantx.web.app import SPA_BUILD, create_app, mount_spa
+from quantx.web.instrument import InstrumentReader
+from quantx.web.metrics import MetricsView
 
 NOW = datetime(2026, 8, 5, tzinfo=UTC)
 SWITCH = KillSwitch.from_max_drawdown(0.10)
